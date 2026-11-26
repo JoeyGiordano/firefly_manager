@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% from "base.html" import steps %}
+{% block title %}Result{% endblock %}
+{% block steps %}{{ steps('result') }}{% endblock %}
+{% block body %}
+<main class="page" id="app" data-batch-id="{{ batch.id }}">
+  <h1>{{ {'uploaded':'Upload complete','partially_uploaded':'Upload partly completed','failed':'Upload failed'}.get(batch.state, 'Upload status') }}</h1>
+  {% if batch.state == 'uploaded' %}<div class="notice ok">Every transaction was accepted by Firefly. <a href="{{ firefly_web_url }}">Open Firefly</a></div>
+  {% else %}<div class="notice warn">Successful submissions are kept and will not be sent again. Fix the rows below, then retry only the unsent ones.</div>{% endif %}
+  <div class="stat-grid">
+    {% for k, v in counts.items() %}<div class="stat {{ 'bad' if k in ('failed','uncertain') }}"><b>{{ v }}</b>{{ k.replace('_',' ') }}</div>{% endfor %}
+  </div>
+  <div class="panel"><table class="plain"><thead><tr><th>Date</th><th>Description</th><th class="num">Amount</th><th>Status</th><th>Detail</th></tr></thead><tbody>
+  {% for r in rows %}
+    <tr><td>{{ r.date }}</td><td>{{ r.description }}</td><td class="num">{{ r.amount }}</td>
+    <td><span class="pill {{ 'ok' if r.status in ('submitted','duplicate_rejected') else ('error' if r.status in ('failed','uncertain') else '') }}">{{ r.status.replace('_',' ') }}</span></td>
+    <td>{% if r.error %}{{ r.error }}{% elif r.verify_note %}{{ r.verify_note }}{% endif %}
+        {% if r.status in ('failed','pending','uncertain') %} <a href="/batches/{{ batch.id }}/review?t={{ r.txn_id }}">Edit</a>{% endif %}</td></tr>
+  {% endfor %}
+  </tbody></table></div>
+  <div class="panel">
+    {% if retryable %}<button class="btn danger" id="retryBtn">Retry unsent transactions</button>{% endif %}
+    <a class="btn" href="/">Home</a>
+  </div>
+</main>
+{% endblock %}
+{% block scripts %}<script src="/static/js/result.js"></script>{% endblock %}

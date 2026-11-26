@@ -1,0 +1,15 @@
+{
+  "mcp": {
+    "code-review-graph": {
+      "type": "local",
+      "command": [
+        "/Users/joey/.pyenv/versions/3.13.15/bin/python3.13",
+        "-m",
+        "code_review_graph",
+        "serve",
+        "--repo",
+        "/Users/joey/Desktop/firefly_manager"
+      ]
+    }
+  }
+}

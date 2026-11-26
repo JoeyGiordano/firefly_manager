@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% from "base.html" import steps %}
+{% block title %}Finalize{% endblock %}
+{% block steps %}{{ steps('finalize') }}{% endblock %}
+{% block body %}
+<main class="page" id="app" data-batch-id="{{ batch.id }}" data-can-upload="{{ 'yes' if gate.can_upload else 'no' }}"
+      data-groups="{{ summary.transactions }}" data-entries="{{ summary.entries }}">
+  <h1>Finalize</h1>
+  <p class="muted">Last checkpoint. Nothing has been sent to Firefly yet.</p>
+  {% if not firefly_ok %}<div class="notice error">{{ firefly_error }}</div>{% endif %}
+  {% for n in notes %}<div class="notice info">{{ n }}</div>{% endfor %}
+
+  <div class="panel"><h2>Files</h2>
+    <table class="plain"><tbody>
+    {% for f in summary.files %}<tr><td>{{ f.name }}</td><td>{{ f.source }}</td><td class="num">{{ f.rows if f.rows is not none else '' }} rows</td></tr>{% endfor %}
+    </tbody></table>
+    {% if summary.date_range %}<p class="muted">Dates covered: {{ summary.date_range[0] }} to {{ summary.date_range[1] }}</p>{% endif %}
+  </div>
+
+  <div class="stat-grid">
+    <div class="stat"><b>{{ summary.transactions }}</b>transactions to upload</div>
+    <div class="stat"><b>{{ summary.entries }}</b>entries ({{ summary.split_groups }} split groups)</div>
+    <div class="stat"><b>{{ summary.totals.expense }}</b>expenses ({{ summary.counts.expense }})</div>
+    <div class="stat"><b>{{ summary.totals.income }}</b>income ({{ summary.counts.income }})</div>
+    <div class="stat"><b>{{ summary.totals.transfer }}</b>transfers ({{ summary.counts.transfer }})</div>
+    <div class="stat"><b>{{ summary.reimbursements }}</b>reimbursement-marked</div>
+    <div class="stat {{ 'warn' if summary.unreviewed }}"><b>{{ summary.unreviewed }}</b>unreviewed</div>
+    <div class="stat {{ 'warn' if summary.duplicates }}"><b>{{ summary.duplicates }}</b>possible duplicates</div>
+    <div class="stat {{ 'warn' if summary.warnings }}"><b>{{ summary.warnings }}</b>warnings</div>
+    <div class="stat {{ 'bad' if summary.errors }}"><b>{{ summary.errors }}</b>blocking errors</div>
+    <div class="stat"><b>{{ summary.excluded }}</b>excluded</div>
+  </div>
+  <p class="muted">Transfers are totalled separately and are not part of income or expenses.</p>
+
+  <div class="panel"><h2>Final settings</h2>
+    <form id="settingsForm">
+      <p><label>Batch label <input type="text" name="label" value="{{ batch.settings.label or batch.label }}" maxlength="120"></label></p>
+      <p><label><input type="checkbox" name="apply_rules" {{ 'checked' if batch.settings.apply_rules }}> Apply Firefly rules during upload</label></p>
+      <p><label><input type="checkbox" name="allow_warnings" {{ 'checked' if batch.settings.allow_warnings }}> Allow transactions with warnings</label></p>
+      <p><label><input type="checkbox" name="include_unreviewed" {{ 'checked' if batch.settings.include_unreviewed }}> Include unreviewed transactions</label></p>
+    </form>
+  </div>
+
+  {% if problems %}
+  <div class="panel"><h2>Needs attention ({{ problem_total }})</h2>
+    <table class="plain"><thead><tr><th>Date</th><th>Description</th><th class="num">Amount</th><th>Issues</th><th></th></tr></thead><tbody>
+    {% for p in problems %}
+      <tr><td>{{ p.date }}</td><td>{{ p.description }}</td><td class="num">{{ p.amount }}</td>
+      <td>{% for m in p.messages %}<div><span class="pill {{ m.level }}">{{ m.level }}</span> {{ m.text }}</div>{% endfor %}
+          {% if p.unreviewed %}<div><span class="pill">unreviewed</span></div>{% endif %}</td>
+      <td><a href="/batches/{{ batch.id }}/review?t={{ p.id }}">Open</a></td></tr>
+    {% endfor %}
+    </tbody></table>
+  </div>
+  {% endif %}
+  {% if excluded %}
+  <details class="panel"><summary>Excluded from this upload ({{ excluded | length }})</summary>
+    <table class="plain"><tbody>{% for p in excluded %}
+      <tr><td>{{ p.date }}</td><td>{{ p.description }}</td><td class="num">{{ p.amount }}</td><td><a href="/batches/{{ batch.id }}/review?t={{ p.id }}">Open</a></td></tr>
+    {% endfor %}</tbody></table>
+  </details>
+  {% endif %}
+
+  <div class="panel">
+    {% for r in gate.blocking %}<div class="notice error">{{ r }}</div>{% endfor %}
+    {% for r in gate.needs_decision %}<div class="notice warn">{{ r }}</div>{% endfor %}
+    <button class="btn" id="backBtn">Back to review</button>
+    <button class="btn danger big" id="uploadBtn" {{ '' if gate.can_upload else 'disabled' }}>Upload {{ summary.transactions }} transactions to Firefly III</button>
+    <p class="muted">This sends {{ summary.transactions }} transaction groups ({{ summary.entries }} entries) to Firefly. Groups already submitted are never re-sent.</p>
+  </div>
+</main>
+{% endblock %}
+{% block scripts %}<script src="/static/js/finalize.js"></script>{% endblock %}

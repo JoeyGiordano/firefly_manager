@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% from "base.html" import steps %}
+{% block title %}Import files{% endblock %}
+{% block steps %}{{ steps('upload') }}{% endblock %}
+{% block body %}
+<main class="page" id="app" data-batch-id="{{ batch.id }}">
+  <h1>Choose files</h1>
+  <p class="muted">Select the CSV exports you downloaded, then say which account each one is from. Nothing is sent to Firefly at this stage.</p>
+  <div class="drop" id="drop">
+    <p>Drop CSV files here, or</p>
+    <label class="btn primary"><input type="file" id="picker" accept=".csv,text/csv" multiple hidden>Choose files</label>
+  </div>
+  <div id="errors"></div>
+  <div class="panel hidden" id="filesPanel">
+    <table class="plain"><thead><tr><th>File</th><th>Import source</th><th></th></tr></thead><tbody id="fileRows"></tbody></table>
+  </div>
+  <div class="panel">
+    <button class="btn primary big" id="prepare" disabled>Prepare transactions</button>
+    <span class="muted" id="prepareHint">Add at least one file.</span>
+  </div>
+</main>
+{% endblock %}
+{% block scripts %}<script src="/static/js/upload.js"></script>{% endblock %}

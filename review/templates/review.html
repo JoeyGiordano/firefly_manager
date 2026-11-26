@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% from "base.html" import steps %}
+{% block title %}Review{% endblock %}
+{% block bodyclass %}review{% endblock %}
+{% block steps %}{{ steps('review') }}{% endblock %}
+{% block body %}
+<div class="review-bar">
+  <div class="prog" id="progress" aria-live="polite"></div>
+  <span class="spacer"></span>
+  <button class="btn" id="helpBtn" title="Keyboard shortcuts">Shortcuts</button>
+  <button class="btn primary" id="completeBtn">Complete review</button>
+</div>
+<div id="notes"></div>
+<div class="workspace" id="workspace" data-batch-id="{{ batch.id }}">
+  <section class="pane-left" id="paneLeft">
+    <div class="filters">
+      <input type="search" id="search" placeholder="Search description, merchant, amount…" aria-label="Search">
+      <select id="filter" aria-label="Filter"></select>
+      <button class="btn" id="srcCols" title="Show every original CSV column">Source columns</button>
+    </div>
+    <div class="table-wrap" id="tableWrap" tabindex="0" aria-label="Transactions">
+      <table class="txns" id="txns"><colgroup id="cols"></colgroup><thead><tr id="thead"></tr></thead><tbody id="tbody"></tbody></table>
+    </div>
+  </section>
+  <div class="divider" id="divider" role="separator" aria-orientation="vertical" tabindex="0" aria-label="Resize panes"></div>
+  <section class="pane-right" id="paneRight"><div class="editor" id="editor"></div></section>
+</div>
+<div class="help hidden" id="help"><div class="box" id="helpBox"></div></div>
+{% endblock %}
+{% block scripts %}<script src="/static/js/review.js"></script>{% endblock %}

@@ -1,0 +1,29 @@
+{% macro steps(active) %}
+<ol class="steps">
+  {% for key, label in [('upload','Import'),('review','Review'),('finalize','Finalize'),('result','Result')] %}
+  <li class="{{ 'active' if key == active else ('done' if loop.index0 < ['upload','review','finalize','result'].index(active) else '') }}">{{ label }}</li>
+  {% endfor %}
+</ol>
+{% endmacro %}
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csrf-token" content="{{ csrf_token }}">
+<title>{% block title %}{% endblock %} · {{ app_name }}</title>
+<link rel="stylesheet" href="/theme.css">
+<link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body class="{% block bodyclass %}{% endblock %}">
+<header class="topbar">
+  <a class="brand" href="/">{{ app_name }}</a>
+  {% block steps %}<div class="steps"></div>{% endblock %}
+  <span class="local-badge" title="The server only listens on the loopback interface">Local only · 127.0.0.1</span>
+</header>
+{% block body %}{% endblock %}
+<div class="toast-host" id="toasts" aria-live="polite"></div>
+<script src="/static/js/common.js"></script>
+{% block scripts %}{% endblock %}
+</body>
+</html>

@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}Status{% endblock %}
+{% block body %}
+<main class="page">
+  <h1>Firefly connection</h1>
+  {% if status.ok %}
+  <div class="notice ok">Connected to Firefly III {{ status.version }} at {{ api_url }}.</div>
+  <div class="stat-grid">
+    <div class="stat"><b>{{ status.accounts }}</b>accounts</div>
+    <div class="stat"><b>{{ status.categories }}</b>categories</div>
+    <div class="stat"><b>{{ status.budgets }}</b>budgets</div>
+    <div class="stat"><b>{{ status.tags }}</b>tags</div>
+    <div class="stat"><b>{{ status.bills }}</b>bills</div>
+  </div>
+  <form method="post" action="/batches" class="panel">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button class="btn primary big" type="submit">Start a new import</button>
+  </form>
+  {% if meta %}
+  <details class="panel"><summary>Loaded from Firefly (names only)</summary>
+    <p><b>Accounts:</b> {{ meta.accounts | map(attribute='name') | join(', ') or '—' }}</p>
+    <p><b>Categories:</b> {{ meta.categories | map(attribute='name') | join(', ') or '—' }}</p>
+    <p><b>Budgets:</b> {{ meta.budgets | map(attribute='name') | join(', ') or '—' }}</p>
+    <p><b>Tags:</b> {{ meta.tags | map(attribute='name') | join(', ') or '—' }}</p>
+    <p><b>Bills:</b> {{ meta.bills | map(attribute='name') | join(', ') or '—' }}</p>
+  </details>
+  {% endif %}
+  {% else %}
+  <div class="notice error"><b>Cannot use Firefly yet.</b> {{ status.error }}</div>
+  <div class="panel">
+    <h2>Checklist</h2>
+    <ol>
+      <li>Start Docker Desktop and the containers in <code>~/firefly-iii</code>.</li>
+      <li>In Firefly: Options → Profile → OAuth → Personal Access Token → create one.</li>
+      <li>Put it in <code>.env</code> as <code>{{ token_help }}=…</code> (or in the macOS Keychain; see README).</li>
+      <li>Reload this page.</li>
+    </ol>
+    <a class="btn" href="/">Check again</a>
+  </div>
+  {% endif %}
+
+  <h1>Recent batches</h1>
+  <div class="panel">
+  {% if batches %}
+  <table class="plain"><thead><tr><th>Label</th><th>State</th><th>Started</th><th></th></tr></thead><tbody>
+  {% for b in batches %}
+    <tr><td>{{ b.label or b.id }}</td><td><span class="pill">{{ b.state }}</span></td><td>{{ b.created_at[:16] }}</td>
+    <td>{% if b.resumable %}<a href="{{ b.resume_url }}">{{ 'View' if b.state == 'uploaded' else 'Resume' }}</a>{% endif %}</td></tr>
+  {% endfor %}
+  </tbody></table>
+  {% else %}<p class="muted">No batches yet. Start an import above.</p>{% endif %}
+  </div>
+</main>
+{% endblock %}

@@ -63,9 +63,14 @@ def create_app(repo: Repository | None = None, client_factory=None, secret_key: 
         if host not in settings.LOOPBACK_HOSTS:
             abort(400, "Only loopback access is allowed.")
         if request.method not in _SAFE_METHODS:
-            origin = request.headers.get("Origin")
-            if origin and urlparse(origin).hostname not in settings.LOOPBACK_HOSTS:
-                abort(403, "Cross-origin request refused.")
+            origin = request.headers.get("Origin", "").strip()
+            # Embedded local previews and some browsers send `Origin: null`. The CSRF
+            # token is still required, so treat that as same-origin here.
+            if origin and origin.lower() != "null":
+                allowed_hosts = {h.rstrip(".") for h in
+                                 (*settings.LOOPBACK_HOSTS, *settings.ALLOWED_ORIGIN_HOSTS)}
+                if (urlparse(origin).hostname or "").rstrip(".") not in allowed_hosts:
+                    abort(403, "Cross-origin request refused.")
             sent = request.headers.get(settings.CSRF_HEADER_NAME) or request.form.get("csrf_token", "")
             want = session.get(settings.CSRF_SESSION_KEY, "")
             if not want or not hmac.compare_digest(sent, want):

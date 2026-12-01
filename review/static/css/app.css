@@ -110,6 +110,10 @@ table.txns td.neg{color:var(--ink)} table.txns td.pos{color:var(--ok)}
 .tag button{border:0;background:transparent;cursor:pointer;font-size:14px;line-height:1;color:var(--ink-soft)}
 .section{margin-top:16px;border-top:1px solid var(--line);padding-top:10px}
 .section h3{font-size:13.5px;margin:0 0 6px}
+.section>summary{cursor:pointer;font-weight:600;font-size:13.5px;color:var(--ink);padding:2px 0}
+.section>summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.section[open]>summary{margin-bottom:8px}
+.fld textarea.json{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;min-height:72px}
 .split-line{display:grid;grid-template-columns:96px 1fr 1fr 1fr 28px;gap:6px;margin-bottom:6px;align-items:start}
 .split-line .sub{grid-column:2/5;display:grid;grid-template-columns:1fr 1fr;gap:6px}
 .split-state{font-weight:600}

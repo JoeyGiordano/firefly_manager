@@ -29,8 +29,8 @@ Run the tests: `python -m unittest discover -s tests -t .`
 
 1. **Home** – checks the connection and loads accounts/categories/budgets/tags/bills.
 2. **Import** – add CSVs, pick the source for each. Wrong-file/header mismatches are rejected with the missing columns named.
-3. **Review** – table on the left, editor on the right. Suggested values are purple until you mark the row reviewed or edit them. Edits autosave. Splits, reimbursement flag, exclude, original source data, and keyboard shortcuts (press `Alt+/` for the list) are all here.
-4. **Finalize** – totals, warnings/errors, final settings. Upload is disabled while blocking errors exist; warnings and unreviewed rows need an explicit tick-box.
+3. **Review** – table on the left, editor on the right. Only the fields you edit most are open by default; every other field (Firefly, bank/import, splits, original CSV columns, importer JSON) sits in a labelled section and is editable. Suggested values are purple until you mark the row reviewed or edit them. Edits autosave; keyboard shortcuts are under `Alt+/`.
+4. **Finalize** – totals, warnings/errors, final settings. Upload is disabled while blocking errors exist; warnings and unreviewed rows need an explicit tick-box. The batch ID/label defaults to date + exact upload time; type in the field to override it.
 5. **Result** – per-transaction status and read-back verification. Retry sends only unsent groups.
 
 ## Where things live
@@ -67,7 +67,7 @@ tests/             unittest suite with synthetic fixtures and a fake Firefly
 
 ## Safety design
 
-- Loopback only (`main.py` refuses a non-loopback `HOST`); Host/Origin checks, CSRF token on every write, strict CSP, no inline scripts, all page text inserted via `textContent`.
+- Loopback only (`main.py` refuses a non-loopback `HOST`); Host checks, CSRF token on every write, strict CSP, no inline scripts, all page text inserted via `textContent`. Embedded previews sending `Origin: null` are accepted; add other preview hostnames to `settings.ALLOWED_ORIGIN_HOSTS` if you front the app with a proxy.
 - The API token is read server-side only; it is never sent to the browser or logged (redacted).
 - Uploaded files are copied under `data/pending_batches/` with sanitised names; originals are never touched or deleted.
 - Upload is a **journal**: every payload is snapshotted to SQLite first; each group is marked `sending` before the request. A timeout or crash leaves it `uncertain`, never silently "failed" or re-sent. Uncertain retries force Firefly's duplicate-hash protection. Submitted groups are locked and never re-sent.

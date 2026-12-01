@@ -29,12 +29,34 @@ class WebFlowTests(AppTestCase):
         self.assertIn("default-src 'none'", r.headers["Content-Security-Policy"])
         self.assertNotIn("FIREFLY_TOKEN", r.get_data(as_text=True))
 
+    def test_null_origin_still_needs_csrf(self):
+        self.assertEqual(self.c.post("/batches", headers={"Origin": "null"}).status_code, 403)
+
+    def test_null_origin_with_csrf_is_allowed(self):
+        r = self.post("/batches", headers={"Origin": "null"},
+                      data={"csrf_token": self.h[settings.CSRF_HEADER_NAME]})
+        self.assertEqual(r.status_code, 302)
+
+    def test_configured_origin_with_csrf_is_allowed(self):
+        old = settings.ALLOWED_ORIGIN_HOSTS
+        settings.ALLOWED_ORIGIN_HOSTS = ("preview.example",)
+        try:
+            r = self.post("/batches", headers={"Origin": "https://preview.example"},
+                          data={"csrf_token": self.h[settings.CSRF_HEADER_NAME]})
+            self.assertEqual(r.status_code, 302)
+        finally:
+            settings.ALLOWED_ORIGIN_HOSTS = old
+
     def test_pages_render(self):
         r = self.c.get("/")
         self.assertIn(b"Connected to Firefly", r.data)
         self.assertEqual(self.c.get("/theme.css").status_code, 200)
         cfg = self.c.get("/api/config").get_json()
         self.assertIn("reviewed_next", cfg["shortcuts"])
+        self.assertIn("category", cfg["editor_fields"])
+        self.assertEqual(cfg["editor_labels"]["txn_type"], "Transaction type")
+        self.assertIn("hints", cfg["editor_json_fields"])
+        self.assertIn("%H:%M:%S", cfg["label_upload_format"])
 
     def test_full_flow(self):
         r = self.post("/batches", data={"csrf_token": self.h[settings.CSRF_HEADER_NAME]})
@@ -75,10 +97,25 @@ class WebFlowTests(AppTestCase):
         r = self.post(f"/api/batches/{bid}/upload", json={"confirm": True})
         self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
         self.assertEqual(len(self.fake.posts), 4)
+        stamped = self.repo.get_batch(bid)["label"]
+        self.assertRegex(stamped, r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
+        self.assertTrue(self.repo.get_batch(bid)["settings"]["label_overridden"])
         res = self.c.get(f"/batches/{bid}/result")
         self.assertIn(b"Upload complete", res.data)
         self.assertEqual(self.post(f"/api/batches/{bid}/upload", json={"confirm": True}).status_code, 409)
         self.assertEqual(len(self.fake.posts), 4)
+
+    def test_batch_label_override(self):
+        bid = self.make_batch([(fx.card_file(2, 0), "truist_credit_card")])
+        for t in self.service.load(bid):
+            self.service.edit_transaction(bid, t.id, {"reviewed": True})
+        self.service.to_validated(bid)
+        r = self.c.put(f"/api/batches/{bid}/final-settings", headers=self.h,
+                       json={"label": "Manual batch", "label_overridden": True, "allow_warnings": True})
+        self.assertEqual(r.status_code, 200)
+        r = self.post(f"/api/batches/{bid}/upload", json={"confirm": True})
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        self.assertEqual(self.repo.get_batch(bid)["label"], "Manual batch")
 
     def test_firefly_down_message(self):
         self.fake.available = False

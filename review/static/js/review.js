@@ -196,7 +196,13 @@
   async function setReviewed(v) { const t = cur(); if (!t || t.locked) return; await flush(); queue('reviewed', v, false); await flush(); }
 
   // ── editor ───────────────────────────────────────────────────────────────
-  const TEXTLIKE = new Set(['description', 'notes', 'counterparty', 'date', 'posted_date', 'amount']);
+  const TEXTLIKE = new Set(['description', 'notes', 'counterparty', 'date', 'posted_date', 'amount',
+    'time', 'currency', 'external_id', 'merchant', 'source_type', 'source_category',
+    'source_subcategory', 'source_key', 'filename', 'row_number', 'seq', 'imported_at', 'fingerprint',
+    ...(cfg.editor_json_fields || [])]);
+  const JSON_FIELDS = new Set(cfg.editor_json_fields || []);
+  const getField = (t, name) => name.includes('.')
+    ? name.split('.').reduce((o, k) => o == null ? undefined : o[k], t) : t[name];
   const opts = (items, blank) => [blank !== undefined ? h('option', { value: '' }, blank) : null,
     ...items.map(i => h('option', { value: i.value }, i.label))];
   const origin = (t, f) => t.field_origin[f] === 'suggested' && !t.reviewed;
@@ -207,12 +213,23 @@
       h('label', {}, label, origin(t, name) ? h('span', { class: 'chip-s' }, 'suggested') : null), control);
   }
   function textInput(t, name, type = 'text', soft = true) {
-    const value = name === 'amount' ? t.amount_display : (t[name] ?? '');
+    const value = name === 'amount' ? t.amount_display : (getField(t, name) ?? '');
     const el = h('input', { type: type === 'amount' ? 'text' : type, value, disabled: t.locked, dataset: { field: name },
       inputmode: type === 'amount' ? 'decimal' : null, autocomplete: 'off',
       oninput: (e) => queue(name, e.target.value, true), onchange: (e) => { queue(name, e.target.value, true); flush(); } });
     return el;
   }
+  function jsonInput(t, name) {
+    const el = h('textarea', { class: 'json', rows: 4, spellcheck: 'false', disabled: t.locked,
+      dataset: { field: name },
+      onchange: (e) => {
+        try { const v = JSON.parse(e.target.value); queue(name, v, false); flush(); }
+        catch (err) { toast(`${name} must be valid JSON.`, 'error'); e.target.value = JSON.stringify(getField(t, name) ?? {}, null, 2); }
+      } });
+    el.value = JSON.stringify(getField(t, name) ?? {}, null, 2);
+    return el;
+  }
+
   function selectInput(t, name, items, blank) {
     const el = h('select', { disabled: t.locked, dataset: { field: name },
       onchange: (e) => { queue(name, e.target.value, false); flush(); } }, opts(items, blank));
@@ -240,7 +257,8 @@
   }
 
   function splitEditor(t) {
-    const sec = h('div', { class: 'section', dataset: { name: 'splits' } }, h('h3', {}, 'Split'));
+    const sec = h('details', { class: 'section', dataset: { name: 'splits' } },
+      h('summary', {}, (cfg.editor_labels || {}).splits || 'Split lines'));
     if (!t.splits.length) {
       sec.append(h('p', { class: 'muted' }, 'Not split. Splitting divides this one bank transaction across several categories.'),
         h('button', { class: 'btn', type: 'button', disabled: t.locked, dataset: { field: 'add_split' }, onclick: addSplit }, 'Split this transaction'));
@@ -290,65 +308,87 @@
     return box;
   }
   function sourcePanel(t) {
-    const rows = Object.entries(t.source_row).map(([k, v]) => h('tr', {}, h('td', {}, k), h('td', {}, v)));
-    Object.entries(t.source_extra || {}).forEach(([k, v]) => rows.push(h('tr', {}, h('td', {}, 'app: ' + k), h('td', {}, String(v)))));
-    ['txn_type', 'category'].forEach(k => { const s = t.suggestions[k]; if (s && (s.value || s.reason)) rows.push(h('tr', {}, h('td', {}, 'suggestion: ' + k), h('td', {}, `${s.value || '(none)'} — ${s.reason || ''}${s.confidence ? ' (' + Math.round(s.confidence * 100) + '%)' : ''}`))); });
-    rows.push(h('tr', {}, h('td', {}, 'file / row'), h('td', {}, `${t.filename} #${t.row_number}`)));
-    const d = h('details', { id: 'srcDetails' }, h('summary', {}, 'Original source data'), h('table', { class: 'src-table' }, h('tbody', {}, rows)));
-    return h('div', { class: 'section' }, d);
+    const grid = h('div', { class: 'form-grid' });
+    Object.entries(t.source_row || {}).forEach(([k]) =>
+      grid.append(fld(t, 'source_row.' + k, k, textInput(t, 'source_row.' + k))));
+    Object.entries(t.source_extra || {}).forEach(([k]) =>
+      grid.append(fld(t, 'source_extra.' + k, 'app: ' + k, textInput(t, 'source_extra.' + k))));
+    return h('details', { class: 'section', id: 'srcDetails', dataset: { name: 'source' } },
+      h('summary', {}, 'Original source data (editable)'), grid);
+  }
+
+  function detailsPanel(name, summary, kids) {
+    return h('details', { class: 'section', dataset: { name } }, h('summary', {}, summary), ...kids.filter(Boolean));
   }
 
   function buildEditor(t) {
     const frag = [];
-    const isTransfer = t.txn_type === 'transfer', split = t.splits.length > 0;
-    frag.push(h('div', { class: 'ed-head' },
-      h('h2', {}, t.generated ? 'Generated transfer' : 'Transaction'),
-      h('span', { class: 'ed-sub' }, `${t.source_key.replace(/_/g, ' ')} · ${t.filename} #${t.row_number}`)));
+    const primary = new Set(cfg.editor_fields || []);
+    const labels = cfg.editor_labels || {};
+    const labelFor = (name) => labels[name] || name;
+    const primaryGrid = h('div', { class: 'form-grid' });
+    const fireflyGrid = h('div', { class: 'form-grid' });
+    const sourceGrid = h('div', { class: 'form-grid' });
+    const importerJson = h('div', { class: 'form-grid' });
+    const place = (name, control, full = false, bucket = fireflyGrid) =>
+      (primary.has(name) ? primaryGrid : bucket).append(fld(t, name, labelFor(name), control, { full }));
+
+    frag.push(h('div', { class: 'ed-head' }, h('h2', {}, t.generated ? 'Generated transfer' : 'Transaction')));
     if (t.locked) frag.push(h('div', { class: 'notice warn' }, 'Already submitted to Firefly (or in flight). This transaction is locked.'));
     frag.push(messagesBox(t));
 
-    const grid = h('div', { class: 'form-grid' });
-    grid.append(
-      fld(t, 'txn_type', 'Type', selectInput(t, 'txn_type', cfg.types.map(x => ({ value: x, label: x[0].toUpperCase() + x.slice(1) })), '')),
-      fld(t, 'amount', 'Amount (' + t.currency + ', negative = money out)', textInput(t, 'amount', 'amount')),
-      fld(t, 'date', 'Date', textInput(t, 'date', 'date')),
-      fld(t, 'posted_date', 'Posted date', textInput(t, 'posted_date', 'date')),
-      fld(t, 'description', 'Description', textInput(t, 'description'), { full: true }),
-      fld(t, 'account_id', 'Account', selectInput(t, 'account_id', acctItems(), 'Choose account…')));
-    if (isTransfer) {
-      grid.append(fld(t, 'other_account_id', 'Other account', selectInput(t, 'other_account_id', acctItems().filter(a => a.value !== t.account_id), 'Choose account…')));
-      grid.append(h('div', { class: 'full' }, h('div', { class: 'dir-line', dataset: { role: 'dir' } },
-        h('b', {}, 'From'), t.transfer_from || '?', h('b', {}, '→ To'), t.transfer_to || '?',
-        h('button', { class: 'btn', type: 'button', disabled: t.locked, onclick: () => toggle('flip_direction') }, 'Swap direction'))));
-    } else if (t.txn_type) {
-      grid.append(fld(t, 'counterparty', t.txn_type === 'income' ? 'Received from' : 'Paid to', textInput(t, 'counterparty')));
-    }
-    if (!isTransfer && !split) {
-      grid.append(fld(t, 'category', 'Category', selectInput(t, 'category', nameItems(meta.categories), 'None')));
-      if (t.txn_type === 'expense') {
-        grid.append(fld(t, 'budget', 'Budget', selectInput(t, 'budget', nameItems(meta.budgets), 'None')),
-                    fld(t, 'bill', 'Bill', selectInput(t, 'bill', nameItems(meta.bills), 'None')));
-      }
-    }
-    if (!split) {
-      let tagState = t.tags.slice();
-      grid.append(fld(t, 'tags', 'Tags', tagsControl(t, () => tagState, (v) => { tagState = v; queue('tags', v, true); flush(); }, 'tags'), { full: true }),
-                  fld(t, 'notes', 'Notes', (() => { const el = h('textarea', { disabled: t.locked, dataset: { field: 'notes' }, oninput: (e) => queue('notes', e.target.value, true), onchange: flush }); el.value = t.notes; return el; })(), { full: true }));
-    } else {
-      grid.append(h('p', { class: 'muted full' }, 'Category, budget, tags and notes are set per split line below.'));
-    }
-    frag.push(grid);
-    frag.push(h('div', { class: 'section checks' },
-      h('label', {}, h('input', { type: 'checkbox', checked: t.reimbursement, disabled: t.locked, dataset: { field: 'reimbursement' }, onchange: (e) => { queue('reimbursement', e.target.checked, false); flush(); } }), 'Reimbursement'),
-      h('label', {}, h('input', { type: 'checkbox', checked: t.excluded, disabled: t.locked, dataset: { field: 'excluded' }, onchange: (e) => { queue('excluded', e.target.checked, false); flush(); } }), 'Exclude from upload'),
-      h('label', {}, h('input', { type: 'checkbox', checked: t.reviewed, disabled: t.locked, dataset: { field: 'reviewed' }, onchange: (e) => { queue('reviewed', e.target.checked, false); flush(); } }), 'Reviewed')));
+    place('txn_type', selectInput(t, 'txn_type', cfg.types.map(x => ({ value: x, label: x[0].toUpperCase() + x.slice(1) })), ''));
+    place('amount', textInput(t, 'amount', 'amount'));
+    place('date', textInput(t, 'date', 'date'));
+    place('description', textInput(t, 'description'), true);
+    place('category', selectInput(t, 'category', nameItems(meta.categories), 'None'));
+
+    place('posted_date', textInput(t, 'posted_date', 'date'));
+    place('time', textInput(t, 'time'));
+    place('account_id', selectInput(t, 'account_id', acctItems(), 'Choose account…'));
+    place('counterparty', textInput(t, 'counterparty'));
+    place('other_account_id', selectInput(t, 'other_account_id', acctItems(), 'None'));
+    place('external_id', textInput(t, 'external_id'));
+    place('currency', textInput(t, 'currency'));
+    place('budget', selectInput(t, 'budget', nameItems(meta.budgets), 'None'));
+    place('bill', selectInput(t, 'bill', nameItems(meta.bills), 'None'));
+    let tagState = t.tags.slice();
+    place('tags', tagsControl(t, () => tagState, (v) => { tagState = v; queue('tags', v, true); flush(); }, 'tags'), true);
+    place('notes', (() => { const el = h('textarea', { disabled: t.locked, dataset: { field: 'notes' }, oninput: (e) => queue('notes', e.target.value, true), onchange: flush }); el.value = t.notes || ''; return el; })(), true);
+
+    ['merchant', 'source_type', 'source_category', 'source_subcategory', 'source_key', 'filename',
+      'imported_at', 'fingerprint'].forEach(name => place(name, textInput(t, name), false, sourceGrid));
+    ['row_number', 'seq'].forEach(name => place(name, textInput(t, name, 'number'), false, sourceGrid));
+    (cfg.editor_json_fields || []).forEach(name =>
+      importerJson.append(fld(t, name, labelFor(name), jsonInput(t, name), { full: true })));
+
+    const check = (name) => h('label', {}, h('input', { type: 'checkbox', checked: !!t[name], disabled: t.locked,
+      dataset: { field: name }, onchange: (e) => { queue(name, e.target.checked, false); flush(); } }), labelFor(name));
+    const primaryChecks = h('div', { class: 'section checks' });
+    const moreChecks = h('div', { class: 'section checks' });
+    const importerChecks = h('div', { class: 'section checks' }, check('generated'));
+    ['reviewed', 'reimbursement', 'excluded'].forEach(name =>
+      (primary.has(name) ? primaryChecks : moreChecks).append(check(name)));
+
+    frag.push(primaryGrid);
+    if (primaryChecks.childElementCount) frag.push(primaryChecks);
+
+    const direction = t.txn_type === 'transfer' ? h('div', { class: 'dir-line', dataset: { role: 'dir' } },
+      h('b', {}, 'From'), t.transfer_from || '?', h('b', {}, '→ To'), t.transfer_to || '?',
+      h('button', { class: 'btn', type: 'button', disabled: t.locked, onclick: () => toggle('flip_direction') }, 'Swap direction')) : null;
+    frag.push(detailsPanel('firefly', 'More Firefly fields', [
+      fireflyGrid.childElementCount ? fireflyGrid : null,
+      moreChecks.childElementCount ? moreChecks : null,
+      direction]));
+    frag.push(detailsPanel('bank', 'Bank and import fields', [sourceGrid.childElementCount ? sourceGrid : null]));
+    frag.push(detailsPanel('importer', 'Importer details (editable JSON)', [importerJson, importerChecks]));
     frag.push(splitEditor(t));
+    frag.push(sourcePanel(t));
+    frag.push(h('datalist', { id: 'tagList' }, meta.tags.map(x => h('option', { value: x.name }))));
     frag.push(h('div', { class: 'ed-actions' },
       h('button', { class: 'btn', type: 'button', onclick: () => move(-1, { focus: true }) }, 'Previous'),
       h('button', { class: 'btn primary', type: 'button', disabled: t.locked, onclick: async () => { await setReviewed(true); move(1, { focus: true }); } }, 'Mark reviewed & next'),
       h('button', { class: 'btn', type: 'button', onclick: () => move(1, { focus: true }) }, 'Next')));
-    frag.push(sourcePanel(t));
-    frag.push(h('datalist', { id: 'tagList' }, meta.tags.map(x => h('option', { value: x.name }))));
     return frag;
   }
 
@@ -356,9 +396,10 @@
     const t = cur(); const ed = $('editor');
     if (!t) { ed.replaceChildren(h('p', { class: 'muted' }, 'No transactions match.')); return; }
     const active = restoreFocus && document.activeElement && ed.contains(document.activeElement) ? document.activeElement.dataset.field : null;
-    const wasOpen = !!(document.getElementById('srcDetails') || {}).open;
+    const wasOpen = {};
+    ed.querySelectorAll('details[data-name]').forEach(d => { wasOpen[d.dataset.name] = d.open; });
     ed.replaceChildren(...buildEditor(t));
-    if (wasOpen) $('srcDetails').open = true;
+    ed.querySelectorAll('details[data-name]').forEach(d => { if (wasOpen[d.dataset.name]) d.open = true; });
     refreshStatus(t);
     if (active) { const el = ed.querySelector(`[data-field="${active}"]`); if (el) el.focus(); }
   }
@@ -382,6 +423,7 @@
       const f = el.dataset.field;
       if (el.type === 'checkbox') el.checked = !!t[f];
       else if (f === 'amount') el.value = t.amount_display;
+      else if (JSON_FIELDS.has(f)) el.value = JSON.stringify(getField(t, f) ?? {}, null, 2);
       else if (TEXTLIKE.has(f) || el.tagName === 'SELECT') { if (f in t) el.value = t[f] ?? ''; }
     });
   }

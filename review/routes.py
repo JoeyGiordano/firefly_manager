@@ -174,7 +174,10 @@ def api_config():
         remember_pane=settings.UI_REMEMBER_PANE_WIDTH, focus_field=settings.UI_FOCUS_FIELD_ON_SELECT,
         types=settings.TRANSACTION_TYPES, reimbursement_tag=settings.REIMBURSEMENT_TAG,
         min_split_lines=settings.MIN_SPLIT_LINES, max_split_lines=settings.MAX_SPLIT_LINES,
-        split_step=settings.UI_SPLIT_AMOUNT_STEP, tracking_start=settings.TRACKING_START_DATE.isoformat())
+        split_step=settings.UI_SPLIT_AMOUNT_STEP, tracking_start=settings.TRACKING_START_DATE.isoformat(),
+        editor_fields=settings.UI_PRIMARY_EDITOR_FIELDS, editor_labels=settings.UI_EDITOR_LABELS,
+        editor_json_fields=settings.UI_EDITOR_JSON_FIELDS,
+        label_upload_format=settings.BATCH_LABEL_UPLOAD_FORMAT)
 
 
 # ── JSON API ───────────────────────────────────────────────────────────────

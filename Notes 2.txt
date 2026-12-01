@@ -1,0 +1,17 @@
+Ok redo it, this time, lets go in the opposite direction: the right pane should display (not as fields, just text) the amount (big) the description, the transaction date. Then a field for the category (this is where the cursor starts, so I can immediately start typing/autofilling the category I want to assign. Make sure I can add a category without a mouse press), an optional field where I can add any number of tags, also searchable, skippable by pressing enter while the field is selecting if no text has been typed yet, then the mark reviewed and next button. I should be able to press enter to get through the entire menu. Put the splits menu somewhere that won't interrupt the "enter" flow.
+
+Also why do I have to assign transaction type? What does that do internally for firefly?
+
+Ask any questions you have briefly, then we'll get to building.
+
+1 type should be autoset, but still have it as one of the main fields so I can change it if I see an issue. keep it in the flow though
+2 allow create new one with type + enter
+3 allow new tags (same as category)
+for 2 and 3, leave a checkbox somewhere so I can toggle that setting from the UI (ideally right next to those two boxes)
+4 remove all of the fully editable field view. splits do not need a keyboard shortcut. Leave it as a menu intended for mouse use below  (if I'm splitting I'll be using my mouse anyway)
+5 see below
+
+
+also
+make sure to put very short text in the ui pane that says how to navigate past each one (if it's not already obvious)
+make it so that enter is used to select in the dropdowns or for add, but shift enter is for going to the next field or pressing a button.

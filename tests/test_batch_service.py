@@ -107,7 +107,31 @@ class EditTests(AppTestCase):
         self.assertEqual(t.other_account_id, "")
 
     def test_rejects_unknown_field_and_bad_values(self):
-        for bad in ({"id": "x"}, {"amount": "abc"}, {"date": "13/13/2026"}, {"txn_type": "gift"}):
+        for bad in ({"id": "x"}, {"batch_id": "x"}, {"amount": "abc"}, {"date": "13/13/2026"}, {"txn_type": "gift"}):
+            with self.assertRaises(ServiceError):
+                self.service.edit_transaction(self.bid, self.tid, bad)
+
+    def test_all_visible_fields_can_be_edited(self):
+        t = self.service.edit_transaction(self.bid, self.tid, {
+            "imported_at": "2026-11-30T12:34:56", "fingerprint": "abc123",
+            "source_row.Check/Serial #": "999", "source_extra.note": "kept",
+            "generated": True,
+            "hints": '{"x": 1}', "suggestions": '{"category": "Groceries"}',
+            "normalized": '{"amount": "1.00"}', "flags": '[{"level": "info", "text": "checked"}]',
+            "field_origin": '{"category": "user"}'})
+        self.assertEqual(t.fingerprint, "abc123")
+        self.assertEqual(t.source_row["Check/Serial #"], "999")
+        self.assertEqual(t.source_extra["note"], "kept")
+        self.assertTrue(t.generated)
+        self.assertEqual(t.hints, {"x": 1})
+        self.assertEqual(t.suggestions["category"], "Groceries")
+        self.assertEqual(t.flags[0]["text"], "checked")
+        again = self.service.load(self.bid)[0]
+        self.assertEqual((again.imported_at, again.field_origin["category"]),
+                         ("2026-11-30T12:34:56", "user"))
+
+    def test_json_fields_reject_wrong_shape(self):
+        for bad in ({"hints": "[]"}, {"flags": '{"a": 1}'}, {"suggestions": "not json"}):
             with self.assertRaises(ServiceError):
                 self.service.edit_transaction(self.bid, self.tid, bad)
 

@@ -33,8 +33,9 @@
   <p class="muted">Transfers are totalled separately and are not part of income or expenses.</p>
 
   <div class="panel"><h2>Final settings</h2>
-    <form id="settingsForm">
-      <p><label>Batch label <input type="text" name="label" value="{{ batch.settings.label or batch.label }}" maxlength="120"></label></p>
+    <form id="settingsForm" data-label-overridden="{{ 'yes' if batch.settings.label_overridden else 'no' }}">
+      <p><label>Batch ID / label <input type="text" name="label" value="{{ batch.settings.label or batch.label }}" maxlength="120"></label>
+         <span class="muted">Default: date and exact time, stamped when you press Upload.</span></p>
       <p><label><input type="checkbox" name="apply_rules" {{ 'checked' if batch.settings.apply_rules }}> Apply Firefly rules during upload</label></p>
       <p><label><input type="checkbox" name="allow_warnings" {{ 'checked' if batch.settings.allow_warnings }}> Allow transactions with warnings</label></p>
       <p><label><input type="checkbox" name="include_unreviewed" {{ 'checked' if batch.settings.include_unreviewed }}> Include unreviewed transactions</label></p>

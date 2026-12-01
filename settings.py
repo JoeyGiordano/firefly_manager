@@ -58,6 +58,9 @@ MOVE_REJECTED_FILES = True
 # ──────────────────────────────────────────────────────────────────────────────
 HOST = "127.0.0.1"                 # MUST be loopback. main.py refuses anything else.
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+# Extra Origin hostnames allowed for writes when a local preview/proxy fronts the app.
+# Loopback hosts are always allowed; the CSRF token is still required on every write.
+ALLOWED_ORIGIN_HOSTS = ()
 PORT = 5055
 OPEN_BROWSER_ON_START = True
 BROWSER_OPEN_DELAY_SECONDS = 1.0
@@ -194,9 +197,11 @@ FINAL_SETTINGS_DEFAULTS = {
     "allow_warnings": False,
     "include_unreviewed": False,
     "label": "",
+    "label_overridden": False,                   # True => keep the typed label; False => stamp at upload
 }
-BATCH_LABEL_TEMPLATE = "Import {date}"           # default label; {date} = today
+BATCH_LABEL_TEMPLATE = "Import {date}"           # placeholder until upload stamps the final label
 BATCH_LABEL_DATE_FORMAT = "%Y-%m-%d"
+BATCH_LABEL_UPLOAD_FORMAT = "%Y-%m-%d %H:%M:%S"  # exact local time stamped when upload starts
 BATCH_LIST_LIMIT = 15                            # recent batches shown on home page
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -434,6 +439,24 @@ UI_FOCUS_FIELD_ON_SELECT = "txn_type"            # editor field id to focus on s
 UI_TOAST_DURATION_MS = 3500
 UI_TABLE_ROW_HEIGHT_PX = 30
 UI_SPLIT_AMOUNT_STEP = "0.01"
+
+# Only these editor fields are visible by default; the rest are grouped into
+# collapsible sections. Every field we display is editable.
+UI_PRIMARY_EDITOR_FIELDS = ["category", "txn_type", "description", "amount", "date", "reviewed"]
+UI_EDITOR_LABELS = {
+    "txn_type": "Transaction type", "category": "Category", "description": "Description",
+    "amount": "Amount", "date": "Transaction date", "posted_date": "Posted date",
+    "time": "Transaction time", "account_id": "Source account", "counterparty": "Counterparty",
+    "other_account_id": "Other account", "external_id": "External ID", "currency": "Currency",
+    "merchant": "Merchant", "source_type": "Bank transaction type", "source_category": "Bank category",
+    "source_subcategory": "Bank subcategory", "budget": "Budget", "bill": "Bill", "tags": "Tags",
+    "notes": "Notes", "reimbursement": "Reimbursement", "excluded": "Exclude from upload",
+    "reviewed": "Reviewed", "splits": "Split lines", "generated": "Generated transfer",
+    "hints": "Reader hints", "suggestions": "Suggestions", "normalized": "Original normalized values",
+    "flags": "Static flags", "field_origin": "Field origins",
+}
+# These importer-owned mappings are exposed as editable JSON in a collapsed section.
+UI_EDITOR_JSON_FIELDS = ["hints", "suggestions", "normalized", "flags", "field_origin"]
 
 # Left-pane columns. type: text | money | date | status | flags | category
 REVIEW_TABLE_COLUMNS = [

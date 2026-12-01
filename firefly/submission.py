@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import datetime
 from decimal import Decimal
 
 import settings
@@ -45,6 +46,15 @@ class Submitter:
         gate = summary_mod.evaluate_gate(summ, b["settings"], firefly_ok=True, batch_state=b["state"])
         if not gate["can_upload"]:
             raise ServiceError(" ".join(gate["blocking"] + gate["needs_decision"]), 409)
+
+        # Default batch ID = exact local time the upload was approved. Once stamped,
+        # retries keep that same ID; a typed label is kept instead.
+        if not b["settings"].get("label_overridden"):
+            label = datetime.now().strftime(settings.BATCH_LABEL_UPLOAD_FORMAT)
+            self.repo.set_label(bid, label)
+            self.repo.update_batch_settings(bid, label=label, label_overridden=True)
+            b["label"] = label
+            b["settings"] = {**b["settings"], "label": label, "label_overridden": True}
 
         include_unrev = b["settings"].get("include_unreviewed")
         wanted = [t for t in txns if not t.excluded and (t.reviewed or include_unrev)]

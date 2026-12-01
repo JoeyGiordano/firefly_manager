@@ -6,6 +6,7 @@ readers or SQL directly.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import re
 import shutil
@@ -37,11 +38,30 @@ def safe_stored_name(original: str) -> str:
     return stem[: settings.STORED_FILENAME_MAX_LENGTH]
 
 
-# editor fields the browser may change, and how to coerce them
-_TEXT_FIELDS = {"description", "counterparty", "category", "budget", "bill", "notes", "currency"}
-_BOOL_FIELDS = {"reimbursement", "reviewed", "excluded", "flip_direction"}
+# Editor fields the browser may change, and how to coerce them. `id` and `batch_id`
+# are deliberately excluded: they are keys used by the review URL and upload journal.
+_TEXT_FIELDS = {"description", "counterparty", "category", "budget", "bill", "notes", "currency",
+                "external_id", "merchant", "source_category", "source_subcategory", "source_type",
+                "source_key", "filename", "imported_at", "fingerprint"}
+_BOOL_FIELDS = {"reimbursement", "reviewed", "excluded", "flip_direction", "generated"}
 _ID_FIELDS = {"account_id", "other_account_id"}
 _DATE_FIELDS = {"date", "posted_date"}
+_INT_FIELDS = {"row_number", "seq"}
+_JSON_OBJECT_FIELDS = {"hints", "suggestions", "normalized", "field_origin"}
+_JSON_LIST_FIELDS = {"flags"}
+_SOURCE_PREFIXES = ("source_row.", "source_extra.")
+
+
+def _json_field(value, expected, name: str):
+    """Parse an edited JSON field without letting the browser corrupt its shape."""
+    try:
+        parsed = json.loads(value) if isinstance(value, str) else value
+    except (TypeError, ValueError):
+        raise ServiceError(f"{name} must be valid JSON.")
+    if not isinstance(parsed, expected):
+        kind = "object" if expected is dict else "list"
+        raise ServiceError(f"{name} must be a JSON {kind}.")
+    return parsed
 
 
 class BatchService:
@@ -244,6 +264,21 @@ class BatchService:
             if v and not is_valid_iso_date(v):
                 raise ServiceError(f"Invalid date for {name}: use YYYY-MM-DD.")
             setattr(t, name, v)
+        elif name in _INT_FIELDS:
+            try:
+                setattr(t, name, int(str(value)))
+            except (TypeError, ValueError):
+                raise ServiceError(f"Invalid integer for {name}.")
+        elif name.startswith(_SOURCE_PREFIXES):
+            bag, key = name.split(".", 1)
+            current = dict(getattr(t, bag) or {})
+            current[key] = str(value or "")
+            setattr(t, bag, current)
+        elif name == "time":
+            v = str(value or "").strip()
+            if v and not re.fullmatch(r"\d{2}:\d{2}:\d{2}", v):
+                raise ServiceError("Invalid time: use HH:MM:SS.")
+            t.time = v
         elif name == "amount":
             try:
                 t.amount = parse_money(str(value))
@@ -263,6 +298,10 @@ class BatchService:
             t.tags = list(dict.fromkeys(str(x).strip() for x in (value or []) if str(x).strip()))
         elif name == "splits":
             t.splits = split_processing.clean_splits(value)
+        elif name in _JSON_OBJECT_FIELDS:
+            setattr(t, name, _json_field(value, dict, name))
+        elif name in _JSON_LIST_FIELDS:
+            setattr(t, name, _json_field(value, list, name))
         else:
             raise ServiceError(f"Field '{name}' cannot be edited.")
         if name not in ("reviewed", "excluded"):

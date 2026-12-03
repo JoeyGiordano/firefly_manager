@@ -22,7 +22,8 @@ def assign_fingerprints(txns: list[Transaction]) -> None:
         seen[(t.filename, base)] += 1
 
 
-def flag_duplicates(txns: list[Transaction], repo: Repository) -> None:
+def flag_duplicates(txns: list[Transaction], repo: Repository, *,
+                    ignore_history: bool = False, dismissed_history_ids=()) -> None:
     ext_seen: defaultdict = defaultdict(list)
     for t in txns:
         if t.external_id:
@@ -33,12 +34,25 @@ def flag_duplicates(txns: list[Transaction], repo: Repository) -> None:
                 t.add_flag("error", "duplicate_in_batch",
                            f"Another row in this batch has the same source ID '{t.external_id}'. "
                            "Exclude one of them.", field="external_id")
+    flag_history(txns, repo, ignore=ignore_history, dismissed_ids=dismissed_history_ids)
+
+
+def flag_history(txns: list[Transaction], repo: Repository, *, ignore: bool = False,
+                 dismissed_ids=()) -> None:
+    """History is local-only: say so plainly, and honour per-row/per-batch overrides."""
+    if ignore:
+        return
+    dismissed = set(dismissed_ids or ())
     for t in txns:
+        if t.id in dismissed:
+            continue
         hit = repo.find_history(t.source_key, t.external_id, t.fingerprint)
-        if hit:
-            how = "same source ID" if hit["matched_on"] == "external_id" else "same date/amount/description"
-            t.add_flag("warning", "duplicate_history",
-                       f"Possibly already imported ({how}; batch {hit['batch_id']}, {hit['imported_at'][:10]}).")
+        if not hit:
+            continue
+        how = "same source ID" if hit["matched_on"] == "external_id" else "same date/amount/description"
+        t.add_flag("warning", "duplicate_history",
+                   f"Local import history only (Firefly was not checked): possibly imported before "
+                   f"({how}; batch {hit['batch_id']}, {str(hit['imported_at'])[:10]}).")
 
 
 def flag_transfer_matches(txns: list[Transaction]) -> None:

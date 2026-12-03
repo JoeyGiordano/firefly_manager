@@ -53,9 +53,11 @@ class WebFlowTests(AppTestCase):
         self.assertEqual(self.c.get("/theme.css").status_code, 200)
         cfg = self.c.get("/api/config").get_json()
         self.assertIn("reviewed_next", cfg["shortcuts"])
-        self.assertIn("category", cfg["editor_fields"])
-        self.assertEqual(cfg["editor_labels"]["txn_type"], "Transaction type")
-        self.assertIn("hints", cfg["editor_json_fields"])
+        self.assertEqual(cfg["editor_fields"], ["category", "tags", "txn_type", "reviewed"])
+        self.assertEqual(cfg["focus_field"], "category")
+        self.assertFalse(cfg["allow_new_category"])
+        self.assertFalse(cfg["allow_new_tag"])
+        self.assertIn("Shift+Enter", cfg["nav_hint"])
         self.assertIn("%H:%M:%S", cfg["label_upload_format"])
 
     def test_full_flow(self):
@@ -104,6 +106,46 @@ class WebFlowTests(AppTestCase):
         self.assertIn(b"Upload complete", res.data)
         self.assertEqual(self.post(f"/api/batches/{bid}/upload", json={"confirm": True}).status_code, 409)
         self.assertEqual(len(self.fake.posts), 4)
+
+    def test_create_new_category_and_tag_from_review(self):
+        bid = self.make_batch([(fx.card_file(1, 0), "truist_credit_card")])
+        t = self.service.load(bid)[0]
+        r = self.c.patch(f"/api/batches/{bid}/transactions/{t.id}", headers=self.h,
+                         json={"changes": {"category": "New Category", "tags": ["New Tag"]},
+                               "allow_new_categories": True, "allow_new_tags": True})
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        body = r.get_json()
+        self.assertEqual(body["transaction"]["category"], "New Category")
+        self.assertEqual(body["transaction"]["tags"], ["New Tag"])
+        self.assertIn("New Category", [x["name"] for x in body["meta"]["categories"]])
+        self.assertIn("New Tag", [x["name"] for x in body["meta"]["tags"]])
+        self.assertFalse(any(m["code"] == "unknown_category" for m in body["transaction"]["messages_all"]))
+        self.assertFalse(any(m["code"] == "unknown_tag" for m in body["transaction"]["messages_all"]))
+
+    def test_create_new_category_and_tag_in_split(self):
+        bid = self.make_batch([(fx.card_file(1, 0), "truist_credit_card")])
+        t = self.service.load(bid)[0]
+        split = {"amount": str(abs(t.amount)), "description": "Split", "category": "Split Category",
+                 "tags": ["Split Tag"], "notes": ""}
+        r = self.c.patch(f"/api/batches/{bid}/transactions/{t.id}", headers=self.h,
+                         json={"changes": {"splits": [split]},
+                               "allow_new_categories": True, "allow_new_tags": True})
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        body = r.get_json()
+        self.assertEqual(body["transaction"]["splits"][0]["category"], "Split Category")
+        self.assertEqual(body["transaction"]["splits"][0]["tags"], ["Split Tag"])
+        self.assertIn("Split Category", [x["name"] for x in body["meta"]["categories"]])
+        self.assertIn("Split Tag", [x["name"] for x in body["meta"]["tags"]])
+
+    def test_unknown_category_without_permission_is_an_error(self):
+        bid = self.make_batch([(fx.card_file(1, 0), "truist_credit_card")])
+        t = self.service.load(bid)[0]
+        r = self.c.patch(f"/api/batches/{bid}/transactions/{t.id}", headers=self.h,
+                         json={"changes": {"category": "Nope", "tags": ["Nope"]}})
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        codes = [m["code"] for m in r.get_json()["transaction"]["messages_all"]]
+        self.assertIn("unknown_category", codes)
+        self.assertIn("unknown_tag", codes)
 
     def test_batch_label_override(self):
         bid = self.make_batch([(fx.card_file(2, 0), "truist_credit_card")])

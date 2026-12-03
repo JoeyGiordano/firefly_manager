@@ -15,7 +15,8 @@ _SOURCE_FIELDS = ("date", "posted_date", "amount", "description", "merchant", "e
 
 
 def build_transactions(batch_id: str, results: list[ReadResult], meta: Metadata,
-                       repo: Repository) -> list[Transaction]:
+                       repo: Repository, *, ignore_history: bool = False,
+                       dismissed_history_ids=()) -> list[Transaction]:
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     account_for: dict[str, str] = {}
     for r in results:
@@ -49,7 +50,8 @@ def build_transactions(batch_id: str, results: list[ReadResult], meta: Metadata,
                        f"({settings.TRACKING_START_DATE}). Untick Exclude to import it anyway.",
                        field="excluded", clears_on="excluded")
 
-    duplicates.flag_duplicates(txns, repo)
+    duplicates.flag_duplicates(txns, repo, ignore_history=ignore_history,
+                               dismissed_history_ids=dismissed_history_ids)
     duplicates.flag_transfer_matches(txns)
     if settings.TRANSFER_CROSS_FILE_AUTO_APPLY:
         for t in txns:

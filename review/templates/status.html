@@ -45,10 +45,12 @@
   <table class="plain"><thead><tr><th>Label</th><th>State</th><th>Started</th><th></th></tr></thead><tbody>
   {% for b in batches %}
     <tr><td>{{ b.label or b.id }}</td><td><span class="pill">{{ b.state }}</span></td><td>{{ b.created_at[:16] }}</td>
-    <td>{% if b.resumable %}<a href="{{ b.resume_url }}">{{ 'View' if b.state == 'uploaded' else 'Resume' }}</a>{% endif %}</td></tr>
+    <td class="row-actions">{% if b.resumable %}<a href="{{ b.resume_url }}">{{ 'View' if b.state == 'uploaded' else 'Resume' }}</a>{% endif %}
+      <button class="btn danger small" type="button" data-delete-batch="{{ b.id }}" data-delete-label="{{ b.label or b.id }}">Delete</button></td></tr>
   {% endfor %}
   </tbody></table>
   {% else %}<p class="muted">No batches yet. Start an import above.</p>{% endif %}
   </div>
 </main>
 {% endblock %}
+{% block scripts %}<script src="/static/js/status.js"></script>{% endblock %}

@@ -5,7 +5,22 @@
   const errors = document.getElementById('errors');
   const prepare = document.getElementById('prepare');
   const hint = document.getElementById('prepareHint');
+  const ignoreHistory = document.getElementById('ignoreHistory');
   let sources = [], files = [];
+
+  async function loadSetting() {
+    try {
+      const d = await api(`/api/batches/${bid}/final-settings`);
+      ignoreHistory.checked = !!d.settings.ignore_import_history;
+    } catch (e) { toast(e.message, 'error'); }
+  }
+  ignoreHistory.addEventListener('change', async () => {
+    try {
+      await api(`/api/batches/${bid}/final-settings`,
+        { method: 'PUT', body: { ignore_import_history: ignoreHistory.checked } });
+      toast(ignoreHistory.checked ? 'Local history will be ignored for this batch.' : 'Local history will be checked.');
+    } catch (e) { toast(e.message, 'error'); ignoreHistory.checked = !ignoreHistory.checked; }
+  });
 
   function render() {
     rows.replaceChildren();
@@ -65,4 +80,5 @@
     catch (e) { errors.replaceChildren(h('div', { class: 'notice error' }, e.message)); hint.textContent = ''; update(); }
   });
   await load();
+  await loadSetting();
 })();

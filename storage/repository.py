@@ -108,10 +108,24 @@ class Repository:
             c.execute("UPDATE files SET stored_path=? WHERE id=?", (new_path, fid))
 
     def file_hash_seen_in_uploaded_batch(self, sha: str) -> bool:
+        """Only warn while the earlier upload is still represented in active history."""
         with closing_conn(self.path) as c:
             r = c.execute("SELECT 1 FROM files f JOIN batches b ON b.id=f.batch_id "
-                          "WHERE f.sha256=? AND b.state='uploaded' LIMIT 1", (sha,)).fetchone()
+                          "WHERE f.sha256=? AND b.state='uploaded' "
+                          "AND EXISTS (SELECT 1 FROM import_history h "
+                          "            WHERE h.batch_id=b.id AND h.active=1) LIMIT 1",
+                          (sha,)).fetchone()
         return r is not None
+
+    def delete_batch(self, bid: str) -> bool:
+        """Delete one batch and all local rows that belong to it."""
+        with closing_conn(self.path) as c:
+            c.execute("DELETE FROM upload_groups WHERE batch_id=?", (bid,))
+            c.execute("DELETE FROM transactions WHERE batch_id=?", (bid,))
+            c.execute("DELETE FROM files WHERE batch_id=?", (bid,))
+            c.execute("DELETE FROM import_history WHERE batch_id=?", (bid,))
+            cur = c.execute("DELETE FROM batches WHERE id=?", (bid,))
+            return cur.rowcount > 0
 
     # ── transactions ───────────────────────────────────────────────────────
     def replace_transactions(self, bid: str, txns: list[dict]) -> None:
@@ -143,18 +157,94 @@ class Repository:
     def find_history(self, source_key: str, external_id: str, fingerprint: str) -> dict | None:
         with closing_conn(self.path) as c:
             if external_id:
-                r = c.execute("SELECT * FROM import_history WHERE source_key=? AND external_id=? LIMIT 1",
-                              (source_key, external_id)).fetchone()
+                r = c.execute("SELECT * FROM import_history WHERE active=1 AND source_key=? AND external_id=? "
+                              "LIMIT 1", (source_key, external_id)).fetchone()
                 if r:
                     return {**dict(r), "matched_on": "external_id"}
-            r = c.execute("SELECT * FROM import_history WHERE fingerprint=? LIMIT 1", (fingerprint,)).fetchone()
+            r = c.execute("SELECT * FROM import_history WHERE active=1 AND fingerprint=? LIMIT 1",
+                          (fingerprint,)).fetchone()
         return {**dict(r), "matched_on": "fingerprint"} if r else None
 
     def add_history(self, source_key, external_id, fingerprint, batch_id, txn_id, group_id) -> None:
         with closing_conn(self.path) as c:
             c.execute("INSERT INTO import_history(source_key,external_id,fingerprint,batch_id,txn_id,"
-                      "firefly_group_id,imported_at) VALUES (?,?,?,?,?,?,?)",
+                      "firefly_group_id,imported_at,active) VALUES (?,?,?,?,?,?,?,1)",
                       (source_key, external_id, fingerprint, batch_id, txn_id, group_id, now_iso()))
+
+    def list_import_history(self, active_only: bool = False) -> list[dict]:
+        sql = "SELECT * FROM import_history"
+        if active_only:
+            sql += " WHERE active=1"
+        sql += " ORDER BY imported_at DESC, id DESC"
+        with closing_conn(self.path) as c:
+            return [dict(r) for r in c.execute(sql)]
+
+    def clear_import_history(self, *, source_key: str = "", batch_id: str = "") -> int:
+        where, args = [], []
+        if source_key:
+            where.append("source_key=?")
+            args.append(source_key)
+        if batch_id:
+            where.append("batch_id=?")
+            args.append(batch_id)
+        sql = "DELETE FROM import_history" + (" WHERE " + " AND ".join(where) if where else "")
+        with closing_conn(self.path) as c:
+            cur = c.execute(sql, args)
+            return cur.rowcount
+
+    def mark_history_checked(self, history_id: int, *, missing: bool) -> None:
+        ts = now_iso()
+        with closing_conn(self.path) as c:
+            c.execute("UPDATE import_history SET synced_at=?, active=?, missing_at=? WHERE id=?",
+                      (ts, 0 if missing else 1, ts if missing else None, history_id))
+
+    def mark_history_group_checked(self, group_id: str, *, missing: bool) -> None:
+        """Update every history row that remembers the same Firefly group."""
+        ts = now_iso()
+        with closing_conn(self.path) as c:
+            c.execute("UPDATE import_history SET synced_at=?, active=?, missing_at=? "
+                      "WHERE firefly_group_id=?",
+                      (ts, 0 if missing else 1, ts if missing else None, group_id))
+
+    def ensure_history(self, source_key, external_id, fingerprint, batch_id, txn_id, group_id) -> None:
+        """Recreate a missing history row from the upload journal (sync self-heals)."""
+        with closing_conn(self.path) as c:
+            exists = c.execute("SELECT 1 FROM import_history WHERE batch_id=? AND txn_id=?",
+                               (batch_id, txn_id)).fetchone()
+            if exists:
+                return
+            c.execute("INSERT INTO import_history(source_key,external_id,fingerprint,batch_id,txn_id,"
+                      "firefly_group_id,imported_at,active) VALUES (?,?,?,?,?,?,?,1)",
+                      (source_key, external_id, fingerprint, batch_id, txn_id, group_id, now_iso()))
+
+    def list_upload_history_groups(self) -> list[dict]:
+        """Submitted upload-journal rows with enough transaction data to rebuild history."""
+        with closing_conn(self.path) as c:
+            rows = c.execute("SELECT g.batch_id, g.txn_id, g.firefly_group_id, t.data "
+                             "FROM upload_groups g JOIN transactions t "
+                             "ON t.batch_id=g.batch_id AND t.id=g.txn_id "
+                             "WHERE g.firefly_group_id IS NOT NULL AND g.firefly_group_id<>'' "
+                             "ORDER BY g.rowid").fetchall()
+        return [dict(r) for r in rows]
+
+    # ── UI setting overrides ───────────────────────────────────────────────
+    def get_setting_overrides(self) -> dict[str, str]:
+        with closing_conn(self.path) as c:
+            return {r["name"]: r["value_json"] for r in c.execute("SELECT name,value_json FROM app_settings")}
+
+    def set_setting_override(self, name: str, value_json: str) -> None:
+        with closing_conn(self.path) as c:
+            c.execute("INSERT INTO app_settings(name,value_json,updated_at) VALUES (?,?,?) "
+                      "ON CONFLICT(name) DO UPDATE SET value_json=excluded.value_json, "
+                      "updated_at=excluded.updated_at", (name, value_json, now_iso()))
+
+    def delete_setting_override(self, name: str) -> None:
+        with closing_conn(self.path) as c:
+            c.execute("DELETE FROM app_settings WHERE name=?", (name,))
+
+    def clear_setting_overrides(self) -> None:
+        with closing_conn(self.path) as c:
+            c.execute("DELETE FROM app_settings")
 
     # ── upload journal ─────────────────────────────────────────────────────
     def get_groups(self, bid: str) -> list[dict]:

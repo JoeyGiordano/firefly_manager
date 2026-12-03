@@ -1,6 +1,6 @@
-/* Review workspace: left table, right editor, draggable divider, keyboard-first.
-   Edits autosave per field (debounced) via PATCH; the server re-validates and replies
-   with the updated transaction. All text is inserted with textContent (never innerHTML). */
+/* Review workspace: left table, right fast-review pane.
+   Enter commits and jumps to Mark reviewed & next; Shift+Enter moves to the next field.
+   All text is inserted with textContent (never innerHTML). */
 (async function () {
   const bid = document.getElementById('workspace').dataset.batchId;
   const $ = (id) => document.getElementById(id);
@@ -9,14 +9,19 @@
 
   let txns = [], meta = {}, notes = [];
   let selectedId = null, view = [];
-  let filter = 'all', query = '', sort = { key: null, dir: 1 }, showSrc = false;
-  const pending = {};            // txnId -> {changes, soft}
+  let filter = 'all', query = '', sort = { key: null, dir: 1 };
+  const pending = {};                       // txnId -> {changes, soft, create}
   let timer = null, chain = Promise.resolve();
   const rowEls = new Map();
+  const allowNew = {
+    category: localStorage.getItem('fm.allowNewCategory') ?? String(!!cfg.allow_new_category),
+    tag: localStorage.getItem('fm.allowNewTag') ?? String(!!cfg.allow_new_tag),
+  };
 
   const cur = () => txns.find(t => t.id === selectedId);
   const replaceTxn = (nt) => { const i = txns.findIndex(t => t.id === nt.id); if (i >= 0) txns[i] = nt; return nt; };
   const hasPending = () => Object.keys(pending).length > 0;
+  const bool = (v) => String(v) === 'true';
 
   // ── loading ──────────────────────────────────────────────────────────────
   async function load() {
@@ -33,8 +38,7 @@
     const warn = live.filter(t => t.levels.warning > 0).length;
     const err = live.filter(t => t.levels.error > 0).length;
     const idx = txns.findIndex(t => t.id === selectedId) + 1;
-    const p = $('progress');
-    p.replaceChildren(
+    $('progress').replaceChildren(
       h('span', {}, 'Transaction ', h('b', {}, idx), ' of ', h('b', {}, txns.length)),
       h('span', {}, 'Reviewed: ', h('b', {}, reviewed)),
       h('span', {}, 'Needs review: ', h('b', {}, live.length - reviewed)),
@@ -43,16 +47,17 @@
       txns.length - live.length ? h('span', {}, 'Excluded: ', h('b', {}, txns.length - live.length)) : null);
   }
 
-  // ── table ────────────────────────────────────────────────────────────────
+  // ── left table ───────────────────────────────────────────────────────────
   function columns() {
     const cols = cfg.columns.map(c => ({ ...c }));
     if (showSrc) {
       const keys = [];
-      txns.forEach(t => Object.keys(t.source_row).forEach(k => { if (!keys.includes(k)) keys.push(k); }));
+      txns.forEach(t => Object.keys(t.source_row || {}).forEach(k => { if (!keys.includes(k)) keys.push(k); }));
       keys.forEach(k => cols.push({ key: 'src:' + k, label: k, type: 'text', width: 140 }));
     }
     return cols;
   }
+  let showSrc = false;
   function icons(t, which) {
     const I = cfg.icons, out = [];
     const add = (cls, title) => out.push(h('span', { class: 'ico ' + cls, title }, I[cls] || ''));
@@ -112,11 +117,9 @@
     return v ?? '';
   }
   function renderRow(t) {
-    const cols = columns();
-    const tr = h('tr', { dataset: { id: t.id }, tabindex: '-1',
+    return h('tr', { dataset: { id: t.id }, tabindex: '-1',
       class: [t.id === selectedId ? 'sel' : '', t.reviewed ? 'reviewed' : '', t.excluded ? 'excluded' : ''].join(' ').trim(),
-      onclick: () => select(t.id, { focus: true }) }, cols.map(c => cell(t, c)));
-    return tr;
+      onclick: () => select(t.id, { focus: true }) }, columns().map(c => cell(t, c)));
   }
   function renderBody() {
     view = txns.filter(matches);
@@ -154,15 +157,16 @@
     return select(view[j].id, opts);
   }
   function focusField(name) {
-    const el = $('editor').querySelector(`[data-field="${name}"]`) || $('editor').querySelector('input,select,textarea');
+    const el = $('editor').querySelector(`[data-field="${name}"]`) || $('editor').querySelector('[data-flow]');
     if (el) el.focus();
   }
 
   // ── saving ───────────────────────────────────────────────────────────────
-  function queue(name, value, soft) {
+  function queue(name, value, soft, createFlag) {
     const id = selectedId;
-    const p = pending[id] || { changes: {}, soft: true };
+    const p = pending[id] || { changes: {}, soft: true, create: {} };
     p.changes[name] = value; p.soft = p.soft && !!soft;
+    if (createFlag) p.create[createFlag] = true;
     pending[id] = p;
     clearTimeout(timer);
     timer = setTimeout(flush, cfg.debounce_ms);
@@ -176,219 +180,279 @@
     return chain;
   }
   async function send(id, p) {
+    const body = { changes: p.changes };
+    if (p.create.allow_new_categories) body.allow_new_categories = true;
+    if (p.create.allow_new_tags) body.allow_new_tags = true;
     try {
-      const d = await api(`/api/batches/${bid}/transactions/${id}`, { method: 'PATCH', body: { changes: p.changes } });
+      const d = await api(`/api/batches/${bid}/transactions/${id}`, { method: 'PATCH', body });
       const t = replaceTxn(d.transaction);
+      if (d.meta) meta = d.meta;
       updateRow(t);
-      if (id === selectedId && !hasPendingFor(id)) { p.soft ? refreshStatus(t) : renderEditor({ restoreFocus: true }); }
+      if (id === selectedId && !pending[id]) {
+        if (p.soft) refreshStatus(t);
+        else renderEditor({ restoreFocus: true });
+      }
       renderProgress();
-      if (filter !== 'all') { /* keep row visible until the next filter change */ }
     } catch (e) {
       toast(e.message, 'error');
       await load(); renderBody(); if (selectedId) renderEditor(); renderProgress();
     }
   }
-  const hasPendingFor = (id) => !!pending[id];
   async function toggle(name) {
     const t = cur(); if (!t || t.locked) return;
     await flush(); queue(name, !t[name], false); await flush();
   }
   async function setReviewed(v) { const t = cur(); if (!t || t.locked) return; await flush(); queue('reviewed', v, false); await flush(); }
 
-  // ── editor ───────────────────────────────────────────────────────────────
-  const TEXTLIKE = new Set(['description', 'notes', 'counterparty', 'date', 'posted_date', 'amount',
-    'time', 'currency', 'external_id', 'merchant', 'source_type', 'source_category',
-    'source_subcategory', 'source_key', 'filename', 'row_number', 'seq', 'imported_at', 'fingerprint',
-    ...(cfg.editor_json_fields || [])]);
-  const JSON_FIELDS = new Set(cfg.editor_json_fields || []);
-  const getField = (t, name) => name.includes('.')
-    ? name.split('.').reduce((o, k) => o == null ? undefined : o[k], t) : t[name];
+  // ── fast editor ──────────────────────────────────────────────────────────
+  const hasErr = (t, f) => t.messages_all.some(m => m.level === 'error' && (m.field === f || (f === 'splits' && (m.field || '').startsWith('splits'))));
   const opts = (items, blank) => [blank !== undefined ? h('option', { value: '' }, blank) : null,
     ...items.map(i => h('option', { value: i.value }, i.label))];
-  const origin = (t, f) => t.field_origin[f] === 'suggested' && !t.reviewed;
-  const hasErr = (t, f) => t.messages_all.some(m => m.level === 'error' && (m.field === f || (f === 'splits' && (m.field || '').startsWith('splits'))));
+  const acctItems = () => (meta.accounts || []).map(a => ({ value: a.id, label: a.name }));
 
-  function fld(t, name, label, control, extra = {}) {
-    return h('div', { class: ['fld', origin(t, name) ? 'suggested' : '', hasErr(t, name) ? 'err' : '', extra.full ? 'full' : ''].join(' '), dataset: { name } },
-      h('label', {}, label, origin(t, name) ? h('span', { class: 'chip-s' }, 'suggested') : null), control);
+  function fact(label, value, cls = '') {
+    return h('div', { class: 'fact ' + cls }, h('span', { class: 'fact-label' }, label),
+      h('div', { class: 'fact-value' }, value ?? ''));
   }
-  function textInput(t, name, type = 'text', soft = true) {
-    const value = name === 'amount' ? t.amount_display : (getField(t, name) ?? '');
-    const el = h('input', { type: type === 'amount' ? 'text' : type, value, disabled: t.locked, dataset: { field: name },
-      inputmode: type === 'amount' ? 'decimal' : null, autocomplete: 'off',
-      oninput: (e) => queue(name, e.target.value, true), onchange: (e) => { queue(name, e.target.value, true); flush(); } });
-    return el;
+  function field(label, control, name) {
+    return h('div', { class: 'fld', dataset: { name } },
+      h('label', {}, label, h('span', { class: 'hint' }, cfg.field_hint)), control);
   }
-  function jsonInput(t, name) {
-    const el = h('textarea', { class: 'json', rows: 4, spellcheck: 'false', disabled: t.locked,
-      dataset: { field: name },
-      onchange: (e) => {
-        try { const v = JSON.parse(e.target.value); queue(name, v, false); flush(); }
-        catch (err) { toast(`${name} must be valid JSON.`, 'error'); e.target.value = JSON.stringify(getField(t, name) ?? {}, null, 2); }
-      } });
-    el.value = JSON.stringify(getField(t, name) ?? {}, null, 2);
-    return el;
+  function allowBox(key, text, initial) {
+    return h('label', { class: 'allow', title: 'Allow creating a new value by typing it and pressing Enter' },
+      h('input', { type: 'checkbox', checked: bool(initial), onchange: (e) => {
+        allowNew[key] = String(e.target.checked); localStorage.setItem('fm.allowNew' + (key === 'category' ? 'Category' : 'Tag'), allowNew[key]);
+      } }), text);
   }
-
   function selectInput(t, name, items, blank) {
-    const el = h('select', { disabled: t.locked, dataset: { field: name },
+    const el = h('select', { disabled: t.locked, dataset: { field: name, flow: name },
       onchange: (e) => { queue(name, e.target.value, false); flush(); } }, opts(items, blank));
     el.value = t[name] || '';
     return el;
   }
-  const acctItems = () => meta.accounts.map(a => ({ value: a.id, label: a.name }));
-  const nameItems = (arr) => arr.map(a => ({ value: a.name, label: a.name }));
 
-  function tagsControl(t, getTags, setTags, field) {
-    const box = h('div', { class: 'tags-box' });
-    const input = h('input', { type: 'text', list: 'tagList', placeholder: 'Add tag…', disabled: t.locked, dataset: field ? { field } : {} });
+  function attachSuggest(input, itemList, onPick) {
+    const menu = h('div', { class: 'suggest-list hidden', role: 'listbox' });
+    const wrap = h('div', { class: 'suggest-wrap' }, input, menu);
+    let choices = [], active = -1;
+    const hide = () => { menu.classList.add('hidden'); active = -1; };
     const draw = () => {
-      box.replaceChildren(...getTags().map(tag => h('span', { class: 'tag' }, tag,
-        h('button', { type: 'button', 'aria-label': 'Remove tag ' + tag, disabled: t.locked, onclick: () => { setTags(getTags().filter(x => x !== tag)); draw(); } }, '×'))), input);
+      const q = input.value.trim().toLowerCase();
+      choices = itemList().filter(x => !q || x.name.toLowerCase().includes(q)).slice(0, 8);
+      if (!choices.length) { hide(); return; }
+      menu.replaceChildren(...choices.map((item, i) => h('button', {
+        type: 'button', class: 'suggestion' + (i === active ? ' active' : ''), role: 'option',
+        'aria-selected': i === active ? 'true' : 'false',
+        onmousedown: (e) => { e.preventDefault(); pick(i); } }, item.name)));
+      menu.classList.remove('hidden');
     };
-    const add = () => { const v = input.value.trim().replace(/,$/, ''); input.value = ''; if (v && !getTags().includes(v)) { setTags([...getTags(), v]); draw(); input.focus(); } };
+    const pick = (i) => {
+      if (i < 0 || i >= choices.length) return;
+      const value = choices[i].name;
+      hide();
+      onPick(value);
+    };
+    input.addEventListener('input', () => { active = -1; draw(); });
+    input.addEventListener('focus', () => { active = -1; draw(); });
+    input.addEventListener('blur', () => setTimeout(hide, 120));
     input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); add(); }
-      else if (e.key === 'Backspace' && !input.value && getTags().length) { setTags(getTags().slice(0, -1)); draw(); input.focus(); }
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        if (menu.classList.contains('hidden')) draw();
+        if (menu.classList.contains('hidden')) return;
+        e.preventDefault();
+        active = e.key === 'ArrowDown' ? Math.min(active + 1, choices.length - 1)
+          : Math.max(active - 1, 0);
+        draw();
+      } else if (e.key === 'Escape') hide();
+      else if (e.key === 'Enter' && !e.shiftKey && active >= 0 && !menu.classList.contains('hidden')) {
+        e.preventDefault();
+        pick(active);
+      }
     });
-    input.addEventListener('change', add);
-    draw();
-    return box;
+    return wrap;
   }
 
+  function categoryEditor(value, onCommit, { disabled = false } = {}) {
+    const input = h('input', { type: 'text', placeholder: 'Type or choose a category…',
+      disabled, autocomplete: 'off' });
+    input.value = value || '';
+    const commit = () => {
+      const raw = input.value.trim().replace(/\s+/g, ' ');
+      const known = (meta.categories || []).find(c => c.name.toLowerCase() === raw.toLowerCase());
+      const next = known ? known.name : raw;
+      input.value = next;
+      const flag = allowNew.category === 'true' && raw && !known ? 'allow_new_categories' : null;
+      onCommit(next, flag);
+    };
+    input._fmCommit = commit;
+    input.addEventListener('change', () => {
+      if (input.dataset.skipChange) { delete input.dataset.skipChange; return; }
+      commit();
+    });
+    const wrap = attachSuggest(input, () => meta.categories || [], name => {
+      input.value = name;
+      commit();
+    });
+    return { el: h('div', { class: 'combo' }, wrap, allowBox('category', 'Allow new', allowNew.category)),
+      input, commit };
+  }
+
+  function tagsEditor(values, onChange, { disabled = false, ariaLabel = 'Tags' } = {}) {
+    let tags = [...(values || [])];
+    const box = h('div', { class: 'tags-box' });
+    const chips = h('span', { class: 'tags-chips' });
+    const input = h('input', { type: 'text', placeholder: 'Add tag…', disabled,
+      autocomplete: 'off', 'aria-label': ariaLabel });
+    const add = () => {
+      const raw = input.value.trim().replace(/\s+/g, ' ').replace(/,$/, '');
+      if (!raw) return;
+      const known = (meta.tags || []).find(x => x.name.toLowerCase() === raw.toLowerCase());
+      const tag = known ? known.name : raw;
+      input.value = '';
+      if (tags.some(x => x.toLowerCase() === tag.toLowerCase())) { draw(); return; }
+      tags = [...tags, tag];
+      const flag = allowNew.tag === 'true' && !known ? 'allow_new_tags' : null;
+      onChange(tags, flag);
+      draw();
+    };
+    const wrap = attachSuggest(input, () => meta.tags || [], name => {
+      input.value = name;
+      add();
+    });
+    // Only rebuild the chips; re-appending the input would drop keyboard focus
+    // (and break repeated Backspace-to-remove-tag).
+    const draw = () => {
+      chips.replaceChildren(...tags.map(tag => h('span', { class: 'tag' }, tag,
+        h('button', { type: 'button', 'aria-label': 'Remove tag ' + tag, disabled,
+          onclick: () => { tags = tags.filter(x => x !== tag); input.value = ''; onChange(tags, null); draw(); } }, '×'))));
+    };
+    input._fmAddTag = add;
+    input.addEventListener('change', () => {
+      if (input.dataset.skipChange) { delete input.dataset.skipChange; return; }
+      add();
+    });
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Backspace' && !input.value && tags.length
+        && !e.altKey && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        tags = tags.slice(0, -1);
+        onChange(tags, null);
+        draw();
+      }
+    });
+    box.append(chips, wrap, allowBox('tag', 'Allow new', allowNew.tag));
+    draw();
+    return { el: box, input, add };
+  }
+
+  function categoryInput(t) {
+    const ed = categoryEditor(t.category, (value, flag) => {
+      queue('category', value, false, flag); flush();
+    }, { disabled: t.locked });
+    ed.input.dataset.field = 'category';
+    ed.input.dataset.flow = 'category';
+    return ed.el;
+  }
+
+  function tagsInput(t) {
+    const ed = tagsEditor(t.tags, (next, flag) => {
+      t.tags = next;
+      queue('tags', next, false, flag); flush();
+    }, { disabled: t.locked });
+    ed.input.dataset.field = 'tags';
+    ed.input.dataset.flow = 'tags';
+    return ed.el;
+  }
+  function messagesBox(t) {
+    const box = h('div', { class: 'msgs', dataset: { role: 'msgs' } });
+    const order = { error: 0, warning: 1, info: 2 };
+    [...t.messages_all].sort((a, b) => order[a.level] - order[b.level])
+      .forEach(m => box.append(h('div', { class: 'msg ' + m.level }, m.text)));
+    return box;
+  }
   function splitEditor(t) {
-    const sec = h('details', { class: 'section', dataset: { name: 'splits' } },
-      h('summary', {}, (cfg.editor_labels || {}).splits || 'Split lines'));
-    if (!t.splits.length) {
-      sec.append(h('p', { class: 'muted' }, 'Not split. Splitting divides this one bank transaction across several categories.'),
-        h('button', { class: 'btn', type: 'button', disabled: t.locked, dataset: { field: 'add_split' }, onclick: addSplit }, 'Split this transaction'));
-      return sec;
-    }
-    const total = Math.abs(parseFloat(t.amount) || 0);
+    const sec = h('div', { class: 'section split-section', id: 'splitSection', dataset: { name: 'splits' } },
+      h('h3', {}, 'Splits'));
     t.splits.forEach((s, i) => {
-      const upd = (field, val, soft = true) => { const c = cur(); c.splits[i][field] = val; queue('splits', c.splits, soft); };
+      const upd = (field, val, soft = true, flag) => {
+        const c = cur(); c.splits[i][field] = val; queue('splits', c.splits, soft, flag);
+      };
+      const cat = categoryEditor(s.category, (value, flag) => {
+        upd('category', value, false, flag); flush();
+      }, { disabled: t.locked });
+      cat.input.setAttribute('aria-label', `Split ${i + 1} category`);
+      cat.input.dataset.field = `split-${i}-category`;
+      cat.input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey && !e.defaultPrevented) { e.preventDefault(); cat.commit(); }
+      });
+      const tags = tagsEditor(s.tags, (next, flag) => {
+        upd('tags', next, false, flag); flush();
+      }, { disabled: t.locked, ariaLabel: `Split ${i + 1} tags` });
+      tags.input.dataset.field = `split-${i}-tags`;
+      tags.input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey && !e.defaultPrevented) { e.preventDefault(); tags.add(); }
+      });
       sec.append(h('div', { class: 'split-line' },
         h('input', { type: 'text', inputmode: 'decimal', value: s.amount, 'aria-label': `Split ${i + 1} amount`, disabled: t.locked,
-          dataset: { field: 'split_amount_' + i }, oninput: (e) => upd('amount', e.target.value) }),
-        h('input', { type: 'text', value: s.description, placeholder: 'Description (defaults to main)', 'aria-label': `Split ${i + 1} description`, disabled: t.locked,
-          oninput: (e) => upd('description', e.target.value) }),
-        (() => { const el = h('select', { 'aria-label': `Split ${i + 1} category`, disabled: t.locked, onchange: (e) => { upd('category', e.target.value, false); flush(); } },
-            opts(nameItems(meta.categories), 'Category…')); el.value = s.category; return el; })(),
-        h('input', { type: 'text', value: s.tags.join(', '), list: 'tagList', placeholder: 'Tags (comma separated)', 'aria-label': `Split ${i + 1} tags`, disabled: t.locked,
-          oninput: (e) => upd('tags', e.target.value.split(',').map(x => x.trim()).filter(Boolean)) }),
+          dataset: { field: `split-${i}-amount` }, oninput: (e) => upd('amount', e.target.value) }),
+        h('input', { type: 'text', value: s.description, placeholder: 'Description', 'aria-label': `Split ${i + 1} description`, disabled: t.locked,
+          dataset: { field: `split-${i}-description` }, oninput: (e) => upd('description', e.target.value) }),
+        cat.el,
+        tags.el,
         h('button', { class: 'btn', type: 'button', title: 'Remove this line', disabled: t.locked,
-          onclick: () => { const c = cur(); c.splits.splice(i, 1); queue('splits', c.splits, false); flush(); } }, '×'),
-        h('div', { class: 'sub' },
-          t.txn_type === 'expense' ? (() => { const el = h('select', { 'aria-label': `Split ${i + 1} budget`, disabled: t.locked, onchange: (e) => { upd('budget', e.target.value, false); flush(); } },
-            opts(nameItems(meta.budgets), 'Budget…')); el.value = s.budget; return el; })() : h('span', {}),
-          h('input', { type: 'text', value: s.notes, placeholder: 'Notes', 'aria-label': `Split ${i + 1} notes`, disabled: t.locked, oninput: (e) => upd('notes', e.target.value) }))));
+          onclick: () => { const c = cur(); c.splits.splice(i, 1); queue('splits', c.splits, false); flush(); } }, '×')));
     });
     sec.append(h('div', { class: 'ed-actions' },
-      h('button', { class: 'btn', type: 'button', disabled: t.locked || t.splits.length >= cfg.max_split_lines, onclick: addSplit }, 'Add line'),
-      h('button', { class: 'btn', type: 'button', disabled: t.locked, onclick: () => { const c = cur(); queue('splits', [], false); flush(); } }, 'Remove split'),
-      h('span', { class: 'split-state', dataset: { role: 'splitstate' } })));
+      h('button', { class: 'btn', type: 'button', disabled: t.locked, onclick: () => { queue('splits', [], false); flush(); } }, 'Remove split')));
     return sec;
   }
   function addSplit() {
     const t = cur(); if (!t || t.locked) return;
     const s = t.splits.slice();
     if (!s.length) {
-      const base = { amount: '', description: '', category: t.category, budget: t.budget, bill: t.bill, tags: t.tags.slice(), notes: '' };
-      s.push({ ...base, amount: String(Math.abs(parseFloat(t.amount) || 0).toFixed(2)) }, { ...base, category: '', tags: [], budget: '' });
+      const base = { amount: '', description: '', category: t.category, tags: t.tags.slice(), notes: '' };
+      s.push({ ...base, amount: String(Math.abs(parseFloat(t.amount) || 0).toFixed(2)) }, { ...base, category: '', tags: [] });
     } else if (s.length < cfg.max_split_lines) {
-      s.push({ amount: '', description: '', category: '', budget: '', bill: '', tags: [], notes: '' });
+      s.push({ amount: '', description: '', category: '', tags: [], notes: '' });
     }
-    t.splits = s; queue('splits', s, false); flush().then(() => focusField('split_amount_' + (s.length - 1)));
-  }
-
-  function messagesBox(t) {
-    const box = h('div', { class: 'msgs', dataset: { role: 'msgs' } });
-    const order = { error: 0, warning: 1, info: 2 };
-    [...t.messages_all].sort((a, b) => order[a.level] - order[b.level]).forEach(m => box.append(h('div', { class: 'msg ' + m.level }, m.text)));
-    return box;
-  }
-  function sourcePanel(t) {
-    const grid = h('div', { class: 'form-grid' });
-    Object.entries(t.source_row || {}).forEach(([k]) =>
-      grid.append(fld(t, 'source_row.' + k, k, textInput(t, 'source_row.' + k))));
-    Object.entries(t.source_extra || {}).forEach(([k]) =>
-      grid.append(fld(t, 'source_extra.' + k, 'app: ' + k, textInput(t, 'source_extra.' + k))));
-    return h('details', { class: 'section', id: 'srcDetails', dataset: { name: 'source' } },
-      h('summary', {}, 'Original source data (editable)'), grid);
-  }
-
-  function detailsPanel(name, summary, kids) {
-    return h('details', { class: 'section', dataset: { name } }, h('summary', {}, summary), ...kids.filter(Boolean));
+    t.splits = s; queue('splits', s, false); flush();
   }
 
   function buildEditor(t) {
     const frag = [];
-    const primary = new Set(cfg.editor_fields || []);
-    const labels = cfg.editor_labels || {};
-    const labelFor = (name) => labels[name] || name;
-    const primaryGrid = h('div', { class: 'form-grid' });
-    const fireflyGrid = h('div', { class: 'form-grid' });
-    const sourceGrid = h('div', { class: 'form-grid' });
-    const importerJson = h('div', { class: 'form-grid' });
-    const place = (name, control, full = false, bucket = fireflyGrid) =>
-      (primary.has(name) ? primaryGrid : bucket).append(fld(t, name, labelFor(name), control, { full }));
-
-    frag.push(h('div', { class: 'ed-head' }, h('h2', {}, t.generated ? 'Generated transfer' : 'Transaction')));
+    frag.push(h('div', { class: 'fast-head' },
+      fact('Amount', fmtMoney(t.amount_display), 'amount'),
+      fact('Description', t.description),
+      fact('Date', t.date)));
     if (t.locked) frag.push(h('div', { class: 'notice warn' }, 'Already submitted to Firefly (or in flight). This transaction is locked.'));
     frag.push(messagesBox(t));
 
-    place('txn_type', selectInput(t, 'txn_type', cfg.types.map(x => ({ value: x, label: x[0].toUpperCase() + x.slice(1) })), ''));
-    place('amount', textInput(t, 'amount', 'amount'));
-    place('date', textInput(t, 'date', 'date'));
-    place('description', textInput(t, 'description'), true);
-    place('category', selectInput(t, 'category', nameItems(meta.categories), 'None'));
-
-    place('posted_date', textInput(t, 'posted_date', 'date'));
-    place('time', textInput(t, 'time'));
-    place('account_id', selectInput(t, 'account_id', acctItems(), 'Choose account…'));
-    place('counterparty', textInput(t, 'counterparty'));
-    place('other_account_id', selectInput(t, 'other_account_id', acctItems(), 'None'));
-    place('external_id', textInput(t, 'external_id'));
-    place('currency', textInput(t, 'currency'));
-    place('budget', selectInput(t, 'budget', nameItems(meta.budgets), 'None'));
-    place('bill', selectInput(t, 'bill', nameItems(meta.bills), 'None'));
-    let tagState = t.tags.slice();
-    place('tags', tagsControl(t, () => tagState, (v) => { tagState = v; queue('tags', v, true); flush(); }, 'tags'), true);
-    place('notes', (() => { const el = h('textarea', { disabled: t.locked, dataset: { field: 'notes' }, oninput: (e) => queue('notes', e.target.value, true), onchange: flush }); el.value = t.notes || ''; return el; })(), true);
-
-    ['merchant', 'source_type', 'source_category', 'source_subcategory', 'source_key', 'filename',
-      'imported_at', 'fingerprint'].forEach(name => place(name, textInput(t, name), false, sourceGrid));
-    ['row_number', 'seq'].forEach(name => place(name, textInput(t, name, 'number'), false, sourceGrid));
-    (cfg.editor_json_fields || []).forEach(name =>
-      importerJson.append(fld(t, name, labelFor(name), jsonInput(t, name), { full: true })));
-
-    const check = (name) => h('label', {}, h('input', { type: 'checkbox', checked: !!t[name], disabled: t.locked,
-      dataset: { field: name }, onchange: (e) => { queue(name, e.target.checked, false); flush(); } }), labelFor(name));
-    const primaryChecks = h('div', { class: 'section checks' });
-    const moreChecks = h('div', { class: 'section checks' });
-    const importerChecks = h('div', { class: 'section checks' }, check('generated'));
-    ['reviewed', 'reimbursement', 'excluded'].forEach(name =>
-      (primary.has(name) ? primaryChecks : moreChecks).append(check(name)));
-
-    frag.push(primaryGrid);
-    if (primaryChecks.childElementCount) frag.push(primaryChecks);
-
-    const direction = t.txn_type === 'transfer' ? h('div', { class: 'dir-line', dataset: { role: 'dir' } },
-      h('b', {}, 'From'), t.transfer_from || '?', h('b', {}, '→ To'), t.transfer_to || '?',
-      h('button', { class: 'btn', type: 'button', disabled: t.locked, onclick: () => toggle('flip_direction') }, 'Swap direction')) : null;
-    frag.push(detailsPanel('firefly', 'More Firefly fields', [
-      fireflyGrid.childElementCount ? fireflyGrid : null,
-      moreChecks.childElementCount ? moreChecks : null,
-      direction]));
-    frag.push(detailsPanel('bank', 'Bank and import fields', [sourceGrid.childElementCount ? sourceGrid : null]));
-    frag.push(detailsPanel('importer', 'Importer details (editable JSON)', [importerJson, importerChecks]));
-    frag.push(splitEditor(t));
-    frag.push(sourcePanel(t));
-    frag.push(h('datalist', { id: 'tagList' }, meta.tags.map(x => h('option', { value: x.name }))));
-    frag.push(h('div', { class: 'ed-actions' },
-      h('button', { class: 'btn', type: 'button', onclick: () => move(-1, { focus: true }) }, 'Previous'),
-      h('button', { class: 'btn primary', type: 'button', disabled: t.locked, onclick: async () => { await setReviewed(true); move(1, { focus: true }); } }, 'Mark reviewed & next'),
-      h('button', { class: 'btn', type: 'button', onclick: () => move(1, { focus: true }) }, 'Next')));
+    const grid = h('div', { class: 'fast-grid' },
+      field('Category', categoryInput(t), 'category'),
+      field('Tags', tagsInput(t), 'tags'),
+      field('Transaction type', selectInput(t, 'txn_type', cfg.types.map(x => ({ value: x, label: x[0].toUpperCase() + x.slice(1) })), ''), 'txn_type'));
+    if (t.txn_type === 'transfer') {
+      grid.append(field('Other account', selectInput(t, 'other_account_id', acctItems(), 'Choose account…'), 'other_account_id'));
+      grid.append(h('div', { class: 'dir-line', dataset: { role: 'dir' } },
+        h('b', {}, 'From'), t.transfer_from || '?', h('b', {}, '→ To'), t.transfer_to || '?',
+        h('button', { class: 'btn', type: 'button', disabled: t.locked, onclick: () => toggle('flip_direction') }, 'Swap direction')));
+    }
+    frag.push(grid);
+    frag.push(h('p', { class: 'hint-line muted' }, cfg.nav_hint));
+    const btn = h('button', { class: 'btn primary big', type: 'button', disabled: t.locked,
+      dataset: { flow: 'reviewed', field: 'reviewed' }, title: cfg.button_hint,
+      onclick: async () => {
+        if (btn.disabled) return;
+        btn.disabled = true;                       // no double activation while the save is in flight
+        await setReviewed(true);
+        await move(1, { focus: true });
+      } }, 'Mark reviewed & next');
+    const splitBtn = h('button', { class: 'btn', type: 'button',
+      disabled: t.locked || t.splits.length >= cfg.max_split_lines,
+      onclick: addSplit }, t.splits.length ? 'Add split line' : 'Split transaction');
+    frag.push(h('div', { class: 'ed-actions' }, btn, splitBtn,
+      h('span', { class: 'hint-line muted' }, cfg.button_hint)));
+    if (t.splits.length) frag.push(splitEditor(t));
     return frag;
   }
 
@@ -396,36 +460,30 @@
     const t = cur(); const ed = $('editor');
     if (!t) { ed.replaceChildren(h('p', { class: 'muted' }, 'No transactions match.')); return; }
     const active = restoreFocus && document.activeElement && ed.contains(document.activeElement) ? document.activeElement.dataset.field : null;
-    const wasOpen = {};
-    ed.querySelectorAll('details[data-name]').forEach(d => { wasOpen[d.dataset.name] = d.open; });
     ed.replaceChildren(...buildEditor(t));
-    ed.querySelectorAll('details[data-name]').forEach(d => { if (wasOpen[d.dataset.name]) d.open = true; });
     refreshStatus(t);
-    if (active) { const el = ed.querySelector(`[data-field="${active}"]`); if (el) el.focus(); }
+    if (active) focusField(active);
   }
-  /* Update messages/state without touching the inputs the person is typing in. */
   function refreshStatus(t) {
     const ed = $('editor');
     const box = ed.querySelector('[data-role="msgs"]'); if (box) box.replaceWith(messagesBox(t));
-    ed.querySelectorAll('.fld[data-name]').forEach(el => {
-      const n = el.dataset.name;
-      el.classList.toggle('err', hasErr(t, n));
-      el.classList.toggle('suggested', origin(t, n));
+    ed.querySelectorAll('.fld[data-name]').forEach(el => el.classList.toggle('err', hasErr(t, el.dataset.name)));
+    [['category', t.category || ''], ['txn_type', t.txn_type || ''], ['other_account_id', t.other_account_id || '']].forEach(([f, v]) => {
+      const el = ed.querySelector(`[data-field="${f}"]`);
+      if (el && el !== document.activeElement) el.value = v;
     });
-    const sp = ed.querySelector('[data-role="splitstate"]');
-    if (sp && t.split_summary) {
-      const ok = t.split_summary.balanced;
-      sp.className = 'split-state ' + (ok ? 'ok' : 'bad');
-      sp.textContent = ok ? 'Balanced' : `Remaining: ${t.split_summary.remaining}`;
-    }
-    ed.querySelectorAll('[data-field]').forEach(el => {
-      if (el === document.activeElement) return;
-      const f = el.dataset.field;
-      if (el.type === 'checkbox') el.checked = !!t[f];
-      else if (f === 'amount') el.value = t.amount_display;
-      else if (JSON_FIELDS.has(f)) el.value = JSON.stringify(getField(t, f) ?? {}, null, 2);
-      else if (TEXTLIKE.has(f) || el.tagName === 'SELECT') { if (f in t) el.value = t[f] ?? ''; }
-    });
+  }
+
+  function flowElements() { return [...$('editor').querySelectorAll('[data-flow]')]; }
+  function focusReviewed() {
+    const btn = $('editor').querySelector('[data-flow="reviewed"]');
+    if (btn && !btn.disabled) btn.focus();
+  }
+  function nextFlow(el) {
+    const list = flowElements(), i = list.indexOf(el);
+    if (el.dataset.flow === 'reviewed') { el.click(); return; }
+    if (i >= 0 && i < list.length - 1) list[i + 1].focus();
+    else if (i === list.length - 1) el.click();
   }
 
   // ── keyboard ─────────────────────────────────────────────────────────────
@@ -435,22 +493,35 @@
     for (const p of parts) {
       if (p === 'Mod') { if (isMac) want.meta = true; else want.ctrl = true; }
       else if (p === 'Alt') want.alt = true; else if (p === 'Shift') want.shift = true;
-      else if (p === 'Ctrl' || p === 'Control') want.ctrl = true; else if (p === 'Meta' || p === 'Cmd') want.meta = true;
+      else if (p === 'Ctrl' || p === 'Control') want.ctrl = true;
+      else if (p === 'Meta' || p === 'Cmd') want.meta = true;
     }
-    return e.altKey === want.alt && e.shiftKey === want.shift && e.ctrlKey === want.ctrl && e.metaKey === want.meta && (e.code === key || e.key === key);
+    return e.altKey === want.alt && e.shiftKey === want.shift && e.ctrlKey === want.ctrl &&
+      e.metaKey === want.meta && (e.code === key || e.key === key);
   }
   const actions = {
     next: () => move(1, { focus: false }), previous: () => move(-1, { focus: false }),
     reviewed_next: async () => { await setReviewed(true); await move(1, { focus: true }); },
     toggle_reviewed: () => setReviewed(!(cur() || {}).reviewed),
     toggle_reimbursement: () => toggle('reimbursement'), toggle_exclude: () => toggle('excluded'),
-    add_split: addSplit,
     save: async () => { await flush(); toast('Saved'); },
     focus_table: () => $('tableWrap').focus(), focus_editor: () => focusField(cfg.focus_field),
-    toggle_source: () => { const d = $('srcDetails'); if (d) { d.open = !d.open; if (d.open) d.scrollIntoView({ block: 'nearest' }); } },
-    focus_search: () => $('search').focus(), help: () => toggleHelp(),
+    toggle_source: () => $('srcCols').click(), focus_search: () => $('search').focus(), help: () => toggleHelp(),
   };
   document.addEventListener('keydown', (e) => {
+    const active = document.activeElement;
+    if (e.key === 'Enter' && active && $('editor').contains(active) && active.dataset.flow) {
+      const handledBySuggest = e.defaultPrevented;   // a suggestion menu already picked/added
+      e.preventDefault();
+      if (active.dataset.flow === 'reviewed') { active.click(); return; }
+      if (!handledBySuggest) {
+        if (active.dataset.flow === 'category' && typeof active._fmCommit === 'function') active._fmCommit();
+        else if (active.dataset.flow === 'tags' && typeof active._fmAddTag === 'function') active._fmAddTag();
+      }
+      if (e.shiftKey) nextFlow(active);
+      else focusReviewed();
+      return;
+    }
     const inField = ['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName);
     if (e.key === 'Escape' && !$('help').classList.contains('hidden')) { toggleHelp(); return; }
     for (const [name, s] of Object.entries(cfg.shortcuts)) {
@@ -476,20 +547,19 @@
     if ($('help').classList.contains('hidden')) {
       box.replaceChildren(h('h2', {}, 'Keyboard shortcuts'),
         h('table', { class: 'plain' }, h('tbody', {}, Object.values(cfg.shortcuts).map(s => h('tr', {}, h('td', {}, h('kbd', {}, prettyCombo(s.combo))), h('td', {}, s.label))))),
-        h('p', { class: 'muted' }, 'In the table, ↑ ↓ move between rows and Enter jumps to the editor. Press Esc to close.'),
+        h('p', { class: 'muted' }, 'In the editor: Enter commits and jumps to Mark reviewed & next; Shift+Enter moves to the next field.'),
         h('button', { class: 'btn', onclick: toggleHelp }, 'Close'));
       $('help').classList.remove('hidden');
     } else $('help').classList.add('hidden');
   }
   $('helpBtn').addEventListener('click', toggleHelp);
 
-  // ── filters / search / source columns ────────────────────────────────────
+  // ── filters / divider ────────────────────────────────────────────────────
   $('filter').replaceChildren(...cfg.filters.map(([v, l]) => h('option', { value: v }, l)));
   $('filter').addEventListener('change', (e) => { filter = e.target.value; renderBody(); });
   $('search').addEventListener('input', (e) => { query = e.target.value.trim().toLowerCase(); renderBody(); });
   $('srcCols').addEventListener('click', () => { showSrc = !showSrc; renderHead(); renderBody(); });
 
-  // ── divider ──────────────────────────────────────────────────────────────
   const ws = $('workspace'), KEY = 'fm.leftPane';
   function setLeft(pct) {
     const w = ws.getBoundingClientRect().width;
@@ -511,8 +581,8 @@
   dv.addEventListener('keydown', (e) => {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
     e.preventDefault();
-    const cur = parseFloat($('paneLeft').style.width) || cfg.default_left_percent;
-    const p = setLeft(cur + (e.key === 'ArrowLeft' ? -2 : 2)); if (cfg.remember_pane) localStorage.setItem(KEY, p);
+    const curPct = parseFloat($('paneLeft').style.width) || cfg.default_left_percent;
+    const p = setLeft(curPct + (e.key === 'ArrowLeft' ? -2 : 2)); if (cfg.remember_pane) localStorage.setItem(KEY, p);
   });
 
   // ── complete ─────────────────────────────────────────────────────────────
@@ -527,6 +597,6 @@
   renderHead(); renderBody();
   const wanted = new URLSearchParams(location.search).get('t');
   const first = txns.find(t => t.id === wanted) || txns.find(t => !t.excluded && !t.reviewed) || txns[0];
-  if (first) await select(first.id, { focus: false }); else renderEditor();
+  if (first) await select(first.id, { focus: true }); else renderEditor();
   renderProgress();
 })();

@@ -1,0 +1,19 @@
+Sync with firefly button doesn't seem to be working. I purged all firefly transactions and then pressed sync and it said no issues, and did nothing. "Checked 0: 0 still in Firefly, 0 missing, 0 error(s), 0 skipped"
+
+Would be nice to have some organization (in addition to the search/filter function) on the settings page
+
+I want there to be an easy way to delete in progress imports (put it next to the resume button). Also old completed imports don't seem to delete when I clear the history.
+How cleared is the history really? I'm still getting this error: "Card acct_9551_08_10_2026_to_10_31_2026.csv: This exact file was already imported in an earlier batch (local history only; Firefly was not checked)."
+
+I don't love the visual of the dropdown for category and tags on the review page.
+Make it lighter, and aligned with the text box 
+
+Backspace should delete tags that have already been entered if you press backspace in the tag box and there isn't any text to delete
+
+Make it so enter skips to the mark reviewed and next button (from any of the three main fields), pressing shift enter goes to the next field.
+
+Take away the parenthetical next to splits. Don't need to say they're edited with the mouse/outside the enter flow.
+
+Make the split a button not hidden by a dropdown
+
+Make the fields in the split menu work the same way as the fields in the main categorization area

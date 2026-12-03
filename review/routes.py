@@ -8,6 +8,7 @@ from flask import (Blueprint, current_app, jsonify, redirect, render_template, r
                    url_for)
 
 import settings
+from core import settings_store
 from firefly.api import FireflyAPIError, FireflyAuthError, FireflyConfigError, FireflyError, FireflyUnavailable
 from processing import source_registry
 from services import summary as summary_mod
@@ -84,6 +85,12 @@ def new_batch():
     return redirect(url_for("main.batch_page", bid=bid, page="upload"))
 
 
+@bp.get("/settings")
+def settings_page():
+    return render_template("settings.html", items=settings_store.all_items(fm().repo),
+                           history=fm().history.summary())
+
+
 @bp.get("/batches/<bid>/<page>")
 def batch_page(bid: str, page: str):
     if page not in ("upload", "review", "finalize", "result"):
@@ -134,7 +141,8 @@ def _finalize_page(b: dict):
     return render_template("finalize.html", batch=b, summary=summ, gate=gate, firefly_ok=firefly_ok,
                            firefly_error=firefly_error, problems=problems[:settings.FINALIZE_PREVIEW_MAX_ROWS],
                            problem_total=len(problems), excluded=excluded[:settings.FINALIZE_PREVIEW_MAX_ROWS],
-                           notes=b["settings"].get("prepare_notes", []))
+                           notes=b["settings"].get("prepare_notes", []),
+                           dismissed=b["settings"].get("dismissed_history_ids", []))
 
 
 def _result_page(b: dict):
@@ -175,9 +183,84 @@ def api_config():
         types=settings.TRANSACTION_TYPES, reimbursement_tag=settings.REIMBURSEMENT_TAG,
         min_split_lines=settings.MIN_SPLIT_LINES, max_split_lines=settings.MAX_SPLIT_LINES,
         split_step=settings.UI_SPLIT_AMOUNT_STEP, tracking_start=settings.TRACKING_START_DATE.isoformat(),
-        editor_fields=settings.UI_PRIMARY_EDITOR_FIELDS, editor_labels=settings.UI_EDITOR_LABELS,
-        editor_json_fields=settings.UI_EDITOR_JSON_FIELDS,
+        editor_fields=settings.UI_FAST_EDITOR_FIELDS,
+        allow_new_category=settings.UI_ALLOW_NEW_CATEGORY_DEFAULT,
+        allow_new_tag=settings.UI_ALLOW_NEW_TAG_DEFAULT, nav_hint=settings.UI_NAV_HINT,
+        field_hint=settings.UI_FIELD_HINT, button_hint=settings.UI_BUTTON_HINT,
         label_upload_format=settings.BATCH_LABEL_UPLOAD_FORMAT)
+
+
+# ── settings / history maintenance ────────────────────────────────────────
+def _sync_runtime_config() -> None:
+    current_app.config["MAX_CONTENT_LENGTH"] = settings.MAX_UPLOAD_MB * 1024 * 1024
+
+
+def _refresh_open_history_flags() -> None:
+    """Make clear/sync visible in batches already sitting on Review or Finalize."""
+    for b in fm().repo.list_batches(limit=1000):
+        if b["state"] in ("uploading", "uploaded", "cancelled"):
+            continue
+        fm().service.refresh_history_flags(b["id"])
+
+
+@bp.get("/api/settings")
+def api_settings():
+    return jsonify(settings=settings_store.all_items(fm().repo))
+
+
+@bp.post("/api/settings/reset")
+def api_reset_settings():
+    if not (request.get_json(silent=True) or {}).get("confirm"):
+        raise ServiceError("Reset was not confirmed.")
+    removed = settings_store.reset_all(fm().repo)
+    _sync_runtime_config()
+    return jsonify(ok=True, removed=removed)
+
+
+@bp.put("/api/settings/<name>")
+def api_set_setting(name):
+    data = request.get_json(silent=True) or {}
+    if "value" not in data:
+        raise ServiceError("Missing 'value'.")
+    try:
+        out = settings_store.set_override(fm().repo, name, data["value"])
+    except (KeyError, ValueError) as e:
+        raise ServiceError(str(e)) from None
+    _sync_runtime_config()
+    return jsonify(ok=True, setting=out)
+
+
+@bp.delete("/api/settings/<name>")
+def api_reset_setting(name):
+    try:
+        out = settings_store.reset_override(fm().repo, name)
+    except KeyError as e:
+        raise ServiceError(str(e)) from None
+    _sync_runtime_config()
+    return jsonify(ok=True, setting=out)
+
+
+@bp.get("/api/history")
+def api_history():
+    return jsonify(**fm().history.summary())
+
+
+@bp.post("/api/history/clear")
+def api_clear_history():
+    data = request.get_json(silent=True) or {}
+    if not data.get("confirm"):
+        raise ServiceError("Clear was not confirmed.")
+    out = fm().history.clear(source_key=str(data.get("source_key") or ""),
+                             batch_id=str(data.get("batch_id") or ""))
+    _refresh_open_history_flags()
+    return jsonify(out)
+
+
+@bp.post("/api/history/sync")
+def api_sync_history():
+    out = fm().history.sync()
+    _refresh_open_history_flags()
+    return jsonify(out)
 
 
 # ── JSON API ───────────────────────────────────────────────────────────────
@@ -242,14 +325,17 @@ def api_transactions(bid):
 
 @bp.patch("/api/batches/<bid>/transactions/<tid>")
 def api_edit(bid, tid):
-    changes = (request.get_json(silent=True) or {}).get("changes")
+    data = request.get_json(silent=True) or {}
+    changes = data.get("changes")
     if not isinstance(changes, dict) or not changes:
         raise ServiceError("No changes supplied.")
     svc = fm().service
-    t = svc.edit_transaction(bid, tid, changes)
+    t = svc.edit_transaction(bid, tid, changes,
+                             allow_new_categories=bool(data.get("allow_new_categories")),
+                             allow_new_tags=bool(data.get("allow_new_tags")))
     meta = fm().metadata.get()
     return jsonify(transaction=svc.public_transaction(t, meta, svc.locked_ids(bid)),
-                   progress=svc.progress(svc.load(bid)))
+                   progress=svc.progress(svc.load(bid)), meta=meta.to_public())
 
 
 @bp.post("/api/batches/<bid>/complete")
@@ -266,9 +352,14 @@ def api_reopen(bid):
     return jsonify(redirect=url_for("main.batch_page", bid=bid, page="review"))
 
 
+@bp.get("/api/batches/<bid>/final-settings")
+def api_get_final_settings(bid):
+    return jsonify(settings=_batch_or_404(bid)["settings"])
+
+
 @bp.put("/api/batches/<bid>/final-settings")
 def api_final_settings(bid):
-    _batch_or_404(bid)
+    b = _batch_or_404(bid)
     data = request.get_json(silent=True) or {}
     allowed = {k: data[k] for k in settings.FINAL_SETTINGS_DEFAULTS if k in data}
     for k, default in settings.FINAL_SETTINGS_DEFAULTS.items():
@@ -277,8 +368,14 @@ def api_final_settings(bid):
     if "label" in allowed:
         allowed["label"] = str(allowed["label"])[:120]
         fm().repo.set_label(bid, allowed["label"])
+    if "dismissed_history_ids" in allowed:
+        raw = allowed["dismissed_history_ids"] or []
+        allowed["dismissed_history_ids"] = [str(x) for x in raw] if isinstance(raw, list) else []
     fm().repo.update_batch_settings(bid, **allowed)
-    return jsonify(ok=True)
+    history_keys = {"ignore_import_history", "dismissed_history_ids"}
+    if history_keys.intersection(allowed):
+        fm().service.refresh_history_flags(bid)
+    return jsonify(ok=True, settings=fm().repo.get_batch(bid)["settings"])
 
 
 @bp.post("/api/batches/<bid>/upload")
@@ -305,4 +402,11 @@ def api_retry(bid):
 @bp.post("/api/batches/<bid>/cancel")
 def api_cancel(bid):
     fm().repo.set_state(bid, "cancelled")
+    return jsonify(ok=True)
+
+
+@bp.delete("/api/batches/<bid>")
+def api_delete_batch(bid):
+    _batch_or_404(bid)
+    fm().service.delete_batch(bid)
     return jsonify(ok=True)

@@ -8,10 +8,12 @@ import threading
 import webbrowser
 
 import settings
+from core import settings_store
 from core.logging_setup import configure_logging
 
 
 def main() -> int:
+    settings_store.apply_all()
     if settings.HOST not in settings.LOOPBACK_HOSTS:
         print(f"Refusing to start: settings.HOST={settings.HOST!r} is not a loopback address.\n"
               "This app handles financial data and a Firefly API token; it must stay local.")

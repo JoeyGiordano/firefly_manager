@@ -15,8 +15,9 @@ from datetime import date
 from pathlib import Path
 
 import settings
+from firefly.api import FireflyAPIError, FireflyUnavailable
 from firefly.metadata import MetadataStore
-from processing import source_registry, split_processing, validation
+from processing import duplicates, source_registry, split_processing, validation
 from processing.csv_readers import SourceFormatError
 from processing.models import Transaction
 from processing.normalization import (NormalizationError, file_sha256, is_valid_iso_date,
@@ -36,6 +37,14 @@ class ServiceError(Exception):
 def safe_stored_name(original: str) -> str:
     stem = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(original).name).strip("._") or "file"
     return stem[: settings.STORED_FILENAME_MAX_LENGTH]
+
+
+def delete_batch_data(repo: Repository, bid: str) -> bool:
+    """Remove a batch's files from disk and its rows from SQLite."""
+    for f in repo.list_files(bid):
+        Path(f["stored_path"]).unlink(missing_ok=True)
+    shutil.rmtree(settings.PENDING_BATCHES_DIR / bid, ignore_errors=True)
+    return repo.delete_batch(bid)
 
 
 # Editor fields the browser may change, and how to coerce them. `id` and `batch_id`
@@ -98,8 +107,11 @@ class BatchService:
         fid = self.repo.add_file(bid, Path(original_name).name, str(path), sha, len(data))
         if b["state"] == "created":
             self.repo.set_state(bid, "files_selected")
-        return {"id": fid, "warnings": (["This exact file was already imported in an earlier batch."]
-                if self.repo.file_hash_seen_in_uploaded_batch(sha) else [])}
+        seen_before = (not b["settings"].get("ignore_import_history")
+                       and self.repo.file_hash_seen_in_uploaded_batch(sha))
+        return {"id": fid, "warnings": (["This exact file was already imported in an earlier batch "
+                                         "(local history only; Firefly was not checked)."]
+                if seen_before else [])}
 
     def remove_file(self, bid: str, fid: str) -> None:
         self._require_editable_files(bid)
@@ -107,6 +119,10 @@ class BatchService:
         if f and f["batch_id"] == bid:
             Path(f["stored_path"]).unlink(missing_ok=True)
             self.repo.remove_file(fid)
+
+    def delete_batch(self, bid: str) -> None:
+        self.require_batch(bid)
+        delete_batch_data(self.repo, bid)
 
     def set_file_source(self, bid: str, fid: str, source_key: str) -> None:
         self._require_editable_files(bid)
@@ -163,7 +179,9 @@ class BatchService:
                     self._move(f, settings.REJECTED_DIR, bid)
         if problems:
             raise ServiceError("; ".join(f"{p['file']}: {p['error']}" for p in problems))
-        txns = build_transactions(bid, results, meta, self.repo)
+        txns = build_transactions(bid, results, meta, self.repo,
+                                  ignore_history=bool(b["settings"].get("ignore_import_history")),
+                                  dismissed_history_ids=b["settings"].get("dismissed_history_ids", []))
         self.repo.replace_transactions(bid, [t.to_dict() for t in txns])
         notes = self._batch_notes(results)
         self.repo.update_batch_settings(bid, prepare_notes=notes)
@@ -208,6 +226,18 @@ class BatchService:
     def load(self, bid: str) -> list[Transaction]:
         return [Transaction.from_dict(d) for d in self.repo.list_transactions(bid)]
 
+    def refresh_history_flags(self, bid: str) -> int:
+        """Re-evaluate only local-history warnings after settings/history changes."""
+        b = self.require_batch(bid)
+        txns = self.load(bid)
+        for t in txns:
+            t.flags = [f for f in t.flags if f.get("code") != "duplicate_history"]
+        duplicates.flag_history(txns, self.repo,
+                                ignore=bool(b["settings"].get("ignore_import_history")),
+                                dismissed_ids=b["settings"].get("dismissed_history_ids", []))
+        self.repo.replace_transactions(bid, [t.to_dict() for t in txns])
+        return sum(1 for t in txns for f in t.flags if f.get("code") == "duplicate_history")
+
     def locked_ids(self, bid: str) -> set[str]:
         return {g["txn_id"] for g in self.repo.get_groups(bid) if g["status"] in settings.UPLOAD_LOCKED_STATUSES}
 
@@ -231,7 +261,8 @@ class BatchService:
         return d
 
     # ── editing ────────────────────────────────────────────────────────────
-    def edit_transaction(self, bid: str, tid: str, changes: dict) -> Transaction:
+    def edit_transaction(self, bid: str, tid: str, changes: dict, *,
+                         allow_new_categories: bool = False, allow_new_tags: bool = False) -> Transaction:
         b = self.require_batch(bid)
         if b["state"] not in settings.EDITABLE_BATCH_STATES:
             raise ServiceError("This batch can no longer be edited.", 409)
@@ -241,6 +272,28 @@ class BatchService:
         if not raw:
             raise ServiceError("Transaction not found.", 404)
         t = Transaction.from_dict(raw)
+        # Creating on demand keeps Firefly's own IDs in the cache, so validation and
+        # the final payload can still resolve a category the user just typed.
+        make_category = allow_new_categories or settings.ALLOW_NEW_CATEGORIES
+        make_tag = allow_new_tags or settings.ALLOW_NEW_TAGS
+        if make_category and "category" in changes:
+            name = str(changes["category"] or "").strip()
+            if name:
+                self._ensure_ref("category", name)
+        if make_tag and "tags" in changes:
+            for tag in changes["tags"] or []:
+                name = str(tag or "").strip()
+                if name:
+                    self._ensure_ref("tag", name)
+        if "splits" in changes:
+            # Split lines use the same category/tag values as the main editor, so
+            # "Allow new" has to create those values too.
+            for split in split_processing.clean_splits(changes["splits"]):
+                if make_category and split["category"]:
+                    self._ensure_ref("category", split["category"])
+                if make_tag:
+                    for tag in split["tags"]:
+                        self._ensure_ref("tag", tag)
         meta = self.metadata.get()
         for name, value in changes.items():
             self._apply_one(t, name, value)
@@ -251,6 +304,18 @@ class BatchService:
         if b["state"] in ("review_complete", "validated"):
             self.repo.set_state(bid, "reviewing")
         return t
+
+    def _ensure_ref(self, kind: str, name: str) -> None:
+        name = " ".join(str(name or "").split())   # same normalization as _TEXT_FIELDS
+        if not name:
+            return
+        try:
+            if kind == "category":
+                self.metadata.ensure_category(name)
+            else:
+                self.metadata.ensure_tag(name)
+        except (FireflyAPIError, FireflyUnavailable, ValueError) as e:
+            raise ServiceError(f"Could not create {kind} '{name}' in Firefly: {e}", 502) from e
 
     def _apply_one(self, t: Transaction, name: str, value) -> None:
         if name in _TEXT_FIELDS:

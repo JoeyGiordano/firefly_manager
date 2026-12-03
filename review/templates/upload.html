@@ -11,6 +11,10 @@
     <label class="btn primary"><input type="file" id="picker" accept=".csv,text/csv" multiple hidden>Choose files</label>
   </div>
   <div id="errors"></div>
+  <div class="panel">
+    <label class="allow"><input type="checkbox" id="ignoreHistory"> Ignore local import history (Firefly was cleared/purged)</label>
+    <div class="muted">Skips local duplicate/file-history warnings for this batch. Firefly's own duplicate-hash protection still applies.</div>
+  </div>
   <div class="panel hidden" id="filesPanel">
     <table class="plain"><thead><tr><th>File</th><th>Import source</th><th></th></tr></thead><tbody id="fileRows"></tbody></table>
   </div>

@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}Settings{% endblock %}
+{% block body %}
+<main class="page">
+  <h1>Settings</h1>
+  <p class="muted">Every value from <code>settings.py</code> is editable here. Changes are saved to the local database and override the code defaults immediately. Server-startup values (HOST, PORT, template/static folders, DB_PATH) need a restart of <code>main.py</code> to take full effect.</p>
+  <div class="notice warn">These are admin controls. Changing security or Firefly connection values can break this local app until you correct them. The API token is never shown here — it still comes from the environment, <code>.env</code>, or the macOS Keychain.</div>
+
+  <div class="panel">
+    <h2>Import history</h2>
+    <p class="muted">Local duplicate memory. <b>Clear</b> erases rows without contacting Firefly; a full clear also removes completed imports and their local files. <b>Sync</b> checks the upload journal and remembered groups against Firefly, restores history for groups that still exist, and marks missing ones inactive. Sync needs a working Firefly connection.</p>
+    <div class="history-stats" id="historyStats"></div>
+    <div class="settings-tools">
+      <label>Source
+        <select id="historySource"><option value="">All sources</option></select>
+      </label>
+      <label>Batch ID
+        <input type="text" id="historyBatch" placeholder="optional">
+      </label>
+      <button class="btn" id="syncHistory">Sync with Firefly</button>
+      <button class="btn danger" id="clearHistory">Clear matching history</button>
+    </div>
+    <div id="historyResult"></div>
+  </div>
+
+  <div class="panel">
+    <h2>All settings</h2>
+    <div class="settings-tools">
+      <label>Filter
+        <input type="search" id="settingSearch" placeholder="Name or section…">
+      </label>
+      <span class="muted" id="settingCount"></span>
+      <button class="btn" id="expandSettings" type="button">Expand all</button>
+      <button class="btn" id="collapseSettings" type="button">Collapse all</button>
+      <button class="btn danger" id="resetAllSettings">Reset all to code defaults</button>
+    </div>
+    <div class="settings-list" id="settingsList"></div>
+  </div>
+</main>
+{% endblock %}
+{% block scripts %}<script src="/static/js/settings.js"></script>{% endblock %}

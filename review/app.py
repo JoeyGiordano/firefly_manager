@@ -10,11 +10,13 @@ from urllib.parse import urlparse
 from flask import Flask, abort, jsonify, request, session
 
 import settings
+from core import settings_store
 from core.env import get_firefly_token
 from firefly.api import FireflyClient, FireflyConfigError
 from firefly.metadata import MetadataStore
 from firefly.submission import Submitter
 from services.batch_service import BatchService
+from services.history_service import HistoryService
 from storage.repository import Repository
 
 log = logging.getLogger(__name__)
@@ -41,6 +43,7 @@ def default_client_factory():
 
 
 def create_app(repo: Repository | None = None, client_factory=None, secret_key: bytes | None = None) -> Flask:
+    settings_store.apply_all(repo)                 # UI overrides become effective settings
     app = Flask(__name__, template_folder=str(settings.TEMPLATE_DIR), static_folder=str(settings.STATIC_DIR))
     app.config.update(SECRET_KEY=secret_key or load_secret_key(),
                       MAX_CONTENT_LENGTH=settings.MAX_UPLOAD_MB * 1024 * 1024,
@@ -55,7 +58,8 @@ def create_app(repo: Repository | None = None, client_factory=None, secret_key: 
         log.warning("Recovered %d interrupted upload group(s); marked uncertain.", recovered)
     app.extensions["fm"] = SimpleNamespace(
         repo=repo, metadata=metadata, service=service, client_factory=factory,
-        submitter=Submitter(repo, service, metadata, factory))
+        submitter=Submitter(repo, service, metadata, factory),
+        history=HistoryService(repo, factory))
 
     @app.before_request
     def _guard():

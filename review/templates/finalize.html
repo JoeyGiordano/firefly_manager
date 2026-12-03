@@ -4,7 +4,8 @@
 {% block steps %}{{ steps('finalize') }}{% endblock %}
 {% block body %}
 <main class="page" id="app" data-batch-id="{{ batch.id }}" data-can-upload="{{ 'yes' if gate.can_upload else 'no' }}"
-      data-groups="{{ summary.transactions }}" data-entries="{{ summary.entries }}">
+      data-groups="{{ summary.transactions }}" data-entries="{{ summary.entries }}"
+      data-dismissed='{{ dismissed | tojson }}'>
   <h1>Finalize</h1>
   <p class="muted">Last checkpoint. Nothing has been sent to Firefly yet.</p>
   {% if not firefly_ok %}<div class="notice error">{{ firefly_error }}</div>{% endif %}
@@ -26,6 +27,7 @@
     <div class="stat"><b>{{ summary.reimbursements }}</b>reimbursement-marked</div>
     <div class="stat {{ 'warn' if summary.unreviewed }}"><b>{{ summary.unreviewed }}</b>unreviewed</div>
     <div class="stat {{ 'warn' if summary.duplicates }}"><b>{{ summary.duplicates }}</b>possible duplicates</div>
+    <div class="stat {{ 'warn' if summary.history_duplicates }}"><b>{{ summary.history_duplicates }}</b>local-history duplicates</div>
     <div class="stat {{ 'warn' if summary.warnings }}"><b>{{ summary.warnings }}</b>warnings</div>
     <div class="stat {{ 'bad' if summary.errors }}"><b>{{ summary.errors }}</b>blocking errors</div>
     <div class="stat"><b>{{ summary.excluded }}</b>excluded</div>
@@ -39,6 +41,8 @@
       <p><label><input type="checkbox" name="apply_rules" {{ 'checked' if batch.settings.apply_rules }}> Apply Firefly rules during upload</label></p>
       <p><label><input type="checkbox" name="allow_warnings" {{ 'checked' if batch.settings.allow_warnings }}> Allow transactions with warnings</label></p>
       <p><label><input type="checkbox" name="include_unreviewed" {{ 'checked' if batch.settings.include_unreviewed }}> Include unreviewed transactions</label></p>
+      <p><label><input type="checkbox" name="ignore_import_history" {{ 'checked' if batch.settings.ignore_import_history }}> Ignore local import history (Firefly was cleared/purged)</label>
+         <span class="muted">Local duplicate/file-history warnings only; Firefly's duplicate-hash protection still applies.</span></p>
     </form>
   </div>
 
@@ -48,7 +52,9 @@
     {% for p in problems %}
       <tr><td>{{ p.date }}</td><td>{{ p.description }}</td><td class="num">{{ p.amount }}</td>
       <td>{% for m in p.messages %}<div><span class="pill {{ m.level }}">{{ m.level }}</span> {{ m.text }}</div>{% endfor %}
-          {% if p.unreviewed %}<div><span class="pill">unreviewed</span></div>{% endif %}</td>
+          {% if p.unreviewed %}<div><span class="pill">unreviewed</span></div>{% endif %}
+          {% if p.messages | selectattr('code', 'equalto', 'duplicate_history') | list %}
+          <button class="btn" type="button" data-dismiss-history="{{ p.id }}">Dismiss history warning</button>{% endif %}</td>
       <td><a href="/batches/{{ batch.id }}/review?t={{ p.id }}">Open</a></td></tr>
     {% endfor %}
     </tbody></table>
@@ -61,6 +67,14 @@
     {% endfor %}</tbody></table>
   </details>
   {% endif %}
+
+  <details class="panel" id="dismissedPanel" {{ '' if dismissed else 'hidden' }}>
+    <summary>Dismissed local-history warnings ({{ dismissed | length }})</summary>
+    <div id="dismissedList">
+      {% for tid in dismissed %}<div class="muted">{{ tid }}
+        <button class="btn" type="button" data-restore-history="{{ tid }}">Restore</button></div>{% endfor %}
+    </div>
+  </details>
 
   <div class="panel">
     {% for r in gate.blocking %}<div class="notice error">{{ r }}</div>{% endfor %}

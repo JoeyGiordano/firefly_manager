@@ -148,6 +148,7 @@ SUBMIT_ABORT_STATUSES = (401, 403, 502, 503, 504)
 REIMBURSEMENT_TAG = "Reimbursement"
 REIMBURSEMENT_NOTE = ""                          # optional text appended to notes
 ALLOW_NEW_TAGS = False                           # False => unknown tags are blocking errors
+ALLOW_NEW_CATEGORIES = False                     # create unknown categories on demand (fast-review checkbox default)
 ALWAYS_ALLOWED_TAGS = [REIMBURSEMENT_TAG]        # exempt from the unknown-tag check
 # Default Firefly counterparty name for expenses/income:
 #   "merchant"              -> bank merchant name only (blank if none)
@@ -198,6 +199,8 @@ FINAL_SETTINGS_DEFAULTS = {
     "include_unreviewed": False,
     "label": "",
     "label_overridden": False,                   # True => keep the typed label; False => stamp at upload
+    "ignore_import_history": False,              # Firefly was purged: skip local-only duplicate history
+    "dismissed_history_ids": [],                 # txn ids whose local-history warning was dismissed
 }
 BATCH_LABEL_TEMPLATE = "Import {date}"           # placeholder until upload stamps the final label
 BATCH_LABEL_DATE_FORMAT = "%Y-%m-%d"
@@ -435,28 +438,19 @@ UI_MIN_PANE_PX = 320
 UI_DIVIDER_WIDTH_PX = 7
 UI_AUTOSAVE_DEBOUNCE_MS = 450
 UI_REMEMBER_PANE_WIDTH = True                    # stores width in browser localStorage
-UI_FOCUS_FIELD_ON_SELECT = "txn_type"            # editor field id to focus on select
+UI_FOCUS_FIELD_ON_SELECT = "category"            # cursor starts in Category on every row
 UI_TOAST_DURATION_MS = 3500
 UI_TABLE_ROW_HEIGHT_PX = 30
 UI_SPLIT_AMOUNT_STEP = "0.01"
 
-# Only these editor fields are visible by default; the rest are grouped into
-# collapsible sections. Every field we display is editable.
-UI_PRIMARY_EDITOR_FIELDS = ["category", "txn_type", "description", "amount", "date", "reviewed"]
-UI_EDITOR_LABELS = {
-    "txn_type": "Transaction type", "category": "Category", "description": "Description",
-    "amount": "Amount", "date": "Transaction date", "posted_date": "Posted date",
-    "time": "Transaction time", "account_id": "Source account", "counterparty": "Counterparty",
-    "other_account_id": "Other account", "external_id": "External ID", "currency": "Currency",
-    "merchant": "Merchant", "source_type": "Bank transaction type", "source_category": "Bank category",
-    "source_subcategory": "Bank subcategory", "budget": "Budget", "bill": "Bill", "tags": "Tags",
-    "notes": "Notes", "reimbursement": "Reimbursement", "excluded": "Exclude from upload",
-    "reviewed": "Reviewed", "splits": "Split lines", "generated": "Generated transfer",
-    "hints": "Reader hints", "suggestions": "Suggestions", "normalized": "Original normalized values",
-    "flags": "Static flags", "field_origin": "Field origins",
-}
-# These importer-owned mappings are exposed as editable JSON in a collapsed section.
-UI_EDITOR_JSON_FIELDS = ["hints", "suggestions", "normalized", "flags", "field_origin"]
+# Fast-review flow. Only these controls are in the right pane; amount, description
+# and date are shown as text. Transfer-only controls are inserted after txn_type.
+UI_FAST_EDITOR_FIELDS = ["category", "tags", "txn_type", "reviewed"]
+UI_ALLOW_NEW_CATEGORY_DEFAULT = ALLOW_NEW_CATEGORIES
+UI_ALLOW_NEW_TAG_DEFAULT = ALLOW_NEW_TAGS
+UI_NAV_HINT = "Enter: review & next · Shift+Enter: next field"
+UI_FIELD_HINT = "Enter → review & next"
+UI_BUTTON_HINT = "Enter: review & next"
 
 # Left-pane columns. type: text | money | date | status | flags | category
 REVIEW_TABLE_COLUMNS = [
@@ -493,11 +487,10 @@ UI_SHORTCUTS = {
     "toggle_reviewed": ("Alt+KeyV", "Toggle reviewed"),
     "toggle_reimbursement": ("Alt+KeyR", "Toggle reimbursement"),
     "toggle_exclude": ("Alt+KeyX", "Toggle exclude from upload"),
-    "add_split": ("Alt+KeyS", "Add split line"),
     "save": ("Mod+KeyS", "Save current edits now"),
     "focus_table": ("Alt+KeyT", "Focus transaction table"),
-    "focus_editor": ("Alt+KeyE", "Focus editor"),
-    "toggle_source": ("Alt+KeyD", "Show/hide original source data"),
+    "focus_editor": ("Alt+KeyE", "Focus editor (Category)"),
+    "toggle_source": ("Alt+KeyD", "Show/hide original CSV columns in the table"),
     "focus_search": ("Alt+KeyF", "Search transactions"),
     "help": ("Alt+Slash", "Show/hide this help"),
 }

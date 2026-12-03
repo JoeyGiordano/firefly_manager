@@ -5,7 +5,7 @@ import time
 from dataclasses import dataclass, field
 
 import settings
-from firefly.api import FireflyClient
+from firefly.api import FireflyAPIError, FireflyClient
 
 
 @dataclass
@@ -81,3 +81,38 @@ class MetadataStore:
 
     def cached(self) -> Metadata | None:
         return self._cache
+
+    # ── create-on-demand reference values ──────────────────────────────────
+    def _ensure(self, kind: str, name: str) -> dict:
+        """Create a category/tag in Firefly and add it to the in-memory cache."""
+        name = (name or "").strip()
+        if not name:
+            raise ValueError("A name is required.")
+        md = self.get()
+        attr = "categories" if kind == "category" else "tags"
+        existing = (md.category if kind == "category" else md.tag)(name)
+        if existing:
+            return existing
+        path = "categories" if kind == "category" else "tags"
+        payload = {"name": name} if kind == "category" else {"tag": name}
+        try:
+            body = self._client_factory().post(path, payload)
+        except FireflyAPIError as e:
+            if e.status != 409:                       # someone else created it first
+                raise
+            md = self.get(refresh=True)
+            return (md.category if kind == "category" else md.tag)(name) or existing
+        data = body.get("data", {})
+        item = {"id": str(data.get("id", "")),
+                "name": (data.get("attributes", {}).get("name") or
+                         data.get("attributes", {}).get("tag") or name)}
+        if not getattr(md, attr):
+            setattr(md, attr, [])
+        getattr(md, attr).append(item)
+        return item
+
+    def ensure_category(self, name: str) -> dict:
+        return self._ensure("category", name)
+
+    def ensure_tag(self, name: str) -> dict:
+        return self._ensure("tag", name)

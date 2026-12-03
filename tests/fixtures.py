@@ -122,6 +122,14 @@ class FakeFirefly:
     def post(self, path, json):
         if self.fail_after is not None and len(self.posts) >= self.fail_after:
             raise FireflyUnavailable("connection dropped", maybe_sent=True)
+        if path == "categories":
+            item = {"id": str(next(self._ids)), "name": json["name"]}
+            self.meta.categories.append(item)
+            return {"data": {"id": item["id"], "attributes": {"name": item["name"]}}}
+        if path == "tags":
+            item = {"id": str(next(self._ids)), "name": json["tag"]}
+            self.meta.tags.append(item)
+            return {"data": {"id": item["id"], "attributes": {"tag": item["name"]}}}
         desc = json["transactions"][0]["description"]
         if desc in self.reject_descriptions:
             raise FireflyAPIError(422, "The given data was invalid.", {"transactions.0.amount": ["bad"]})
